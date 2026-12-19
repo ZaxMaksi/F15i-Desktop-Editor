@@ -116,6 +116,10 @@ def build_frame(payload: bytes) -> bytes:
 | `getPresetParamsById(1)` | `21 01` | `AA 55 02 00 21 01 37 61` |
 | `getBatteryInfo` | `91` | `AA 55 01 00 91 5B 57` |
 
+> **Обновление (Фаза 0, проверено на живом F15i FW `V1.2.0` по USB HID)**:
+> - `CMD 0x29` / `0x2A` принимает и возвращает **включённый диапазон `[start_1based, end_1based]`** (например, `[0x29, 1, 40]` и `[0x29, 41, 80]`; при `start > end` усилитель возвращает `[0x2A, 0x00]`).
+> - `CMD 0x66` (`getCommonFileList` ответ для GIR/GNR/Drum) состоит из последовательности **59-байтных записей**: `[file_type(1B), slot_id(u16LE), exists(1B), flag(1B), name(50B UTF-8), file_size(u32LE)]`.
+
 ---
 
 ## 3. Последовательность рукопожатия и инициализации **[A]**
@@ -168,7 +172,7 @@ sequenceDiagram
 | `0x21` | `FlexBleHelper.getPresetParamsById` @`0x6b7a94` | `[21, presetId]` (1..40/80) | `0x22` | Полное чтение пресета (имя + цепочка FX + имена GNR/GIR) |
 | `0x23` | `FlexBleHelper.getFxParamsByPosition` @`0xabc6d8` | `[23, pos_1based]` | `0x24` | Чтение параметров одного слота FX |
 | `0x25` | `FlexBleHelper.setFxParamsByPosition` @`0x7871d0` | `[25, pos_1based, fxType, byteLen, u16(onOff), u16(mode), u16(p0), ...]` | — | **Реал-тайм изменение ручки (`fxValueChange` @`0x796ae0`) и вкл/выкл (`fxSwitchChange` @`0x914344`)** |
-| `0x29` | `FlexBleHelper.getPresetNames` @`0xabcf14` | `[29, start_1based, count]` | `0x2A` | Пакетный запрос имён пресетов |
+| `0x29` | `FlexBleHelper.getPresetNames` @`0xabcf14` | `[29, start_1based, end_1based]` (включительно! Напр. `1..40`, `41..80` — подтверждено на F15i V1.2.0) | `0x2A` (`[2A, start, end, 20B×N]`) | Пакетный запрос имён пресетов |
 | `0x2B` | `FlexBleHelper.getFxTypeState` @`0x6ba678` | `[2B]` | `0x2C` | Запрос доступности категорий FX (лимит DSP) |
 | `0x2D` | `FlexBleHelper.sendFxAction` @`0x832080` | **Add**: `[2D, seq(0..49), 1, pos+1, fxType, mode]`<br>**Replace**: `[2D, seq(100..149), 2, pos+1, fxType, mode]`<br>**Delete**: `[2D, seq(50..99), 3, pos+1]`<br>**Move**: `[2D, seq(150..200), 4, from+1, to+1]` | `0x2E` | Добавление, замена, удаление и перемещение блоков в цепочке (`updateOrAndFx` @`0x843ce4`, `delFx` @`0x9160a0`, `moveFx` @`0x9152c0`) |
 | `0x2F` | `F15BleHelper.savePreset` @`0x9075a8` | `[2F, pos_1based, name_utf8_padded_20B]` | `0x30` | Сохранение текущего пресета в слот с именем (ровно 20 байт UTF-8 с добивкой `0x00`) |

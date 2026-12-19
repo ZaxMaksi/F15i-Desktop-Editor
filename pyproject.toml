@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "f15i-desktop-editor"
+version = "0.1.0"
+description = "Windows desktop editor and protocol toolkit for MOOER F15i"
+requires-python = ">=3.11"
+dependencies = [
+    "bleak>=0.22.0",
+    "hidapi>=0.14.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
