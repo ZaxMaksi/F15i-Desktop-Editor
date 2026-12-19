@@ -1,0 +1,573 @@
+"""Complete MOOER F15i effects catalog: 9 categories, 124 built-in models, parameters, and scales.
+
+Verified against MOOER iAMP 2.0.0 (`F15FxState` in `libapp.so`) and live MOOER F15i FW V1.2.0:
+  - Built-in wire `mode` indices are 0-based (`0 .. N-1`).
+  - Custom MNRS GNR (AMP, fx_type=2) and GIR (CAB, fx_type=3) slots use `mode = 100 + slot_idx`
+    (with `mode == 200` representing a preset-embedded MNRS model).
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Callable
+
+
+@dataclass(frozen=True)
+class ParamSpec:
+    """Metadata and formatting for a single FX knob parameter."""
+
+    name: str
+    min_val: int = 0
+    max_val: int = 100
+    unit: str = ""
+    formatter: Callable[[int], str] | None = None
+
+    def format_value(self, raw: int) -> str:
+        if self.formatter is not None:
+            return self.formatter(raw)
+        return f"{raw} {self.unit}".strip() if self.unit else str(raw)
+
+
+@dataclass(frozen=True)
+class FxModelSpec:
+    """One effect model within a category (`fx_type` 1..9)."""
+
+    fx_type: int
+    mode: int  # 0-based wire mode for built-ins (or >= 100 for MNRS GNR/GIR)
+    name: str
+    description: str
+    params: tuple[ParamSpec, ...]
+    dsp_weight: int = 1
+
+
+@dataclass(frozen=True)
+class CategorySpec:
+    fx_type: int
+    short_name: str
+    display_name: str
+    color_hex: str
+
+
+# ---------------------------------------------------------------------------
+# Formatters for special F15i parameter scales
+# ---------------------------------------------------------------------------
+
+def _fmt_eq_gain(raw: int) -> str:
+    # 0..64 -> -16.0 .. +16.0 dB (step 0.5 dB, center=32 -> 0.0 dB)
+    db = (raw - 32) * 0.5
+    sign = "+" if db > 0 else ""
+    return f"{sign}{db:.1f} dB"
+
+
+def _fmt_eq_q(raw: int) -> str:
+    # 0..98 or 2..100 -> display Q cleanly
+    return f"{raw / 10.0:.1f}"
+
+
+def _fmt_low_cut(raw: int) -> str:
+    return "OFF" if raw <= 0 else f"{raw} Hz"
+
+
+def _fmt_high_cut(raw: int) -> str:
+    return "OFF" if raw <= 0 or raw > 20000 else f"{raw} Hz"
+
+
+def _fmt_pitch_semi(raw: int) -> str:
+    # -12.0 .. +12.0 semitones (0..240 -> (raw - 120) / 10)
+    semi = (raw - 120) / 10.0
+    sign = "+" if semi > 0 else ""
+    return f"{sign}{semi:.1f} st"
+
+
+def _fmt_detune_cent(raw: int) -> str:
+    # -100 .. +100 cents (0..200 -> raw - 100)
+    cent = raw - 100
+    sign = "+" if cent > 0 else ""
+    return f"{sign}{cent} ct"
+
+
+# ---------------------------------------------------------------------------
+# Category palette & display names (matches MOOER iAMP F15i pedalboard color coding)
+# ---------------------------------------------------------------------------
+
+CATEGORIES: dict[int, CategorySpec] = {
+    1: CategorySpec(1, "OD/DS", "OD / DS", "#D97706"),      # Amber / Orange
+    2: CategorySpec(2, "AMP", "AMP", "#DC2626"),            # Crimson Red
+    3: CategorySpec(3, "CAB", "CAB / IR", "#9333EA"),       # Purple
+    4: CategorySpec(4, "DYNA", "DYNA", "#2563EB"),          # Blue
+    5: CategorySpec(5, "FILTER", "FILTER", "#0891B2"),      # Cyan
+    6: CategorySpec(6, "MOD", "MOD", "#0D9488"),            # Teal
+    7: CategorySpec(7, "DELAY", "DELAY", "#16A34A"),        # Green
+    8: CategorySpec(8, "REVERB", "REVERB", "#4F46E5"),      # Indigo
+    9: CategorySpec(9, "EQ", "EQ", "#CA8A04"),              # Gold
+}
+
+
+# ---------------------------------------------------------------------------
+# Reusable parameter layouts
+# ---------------------------------------------------------------------------
+
+_P_OD: tuple[ParamSpec, ...] = (
+    ParamSpec("Gain"),
+    ParamSpec("Tone"),
+    ParamSpec("Vol"),
+)
+
+_P_AMP: tuple[ParamSpec, ...] = (
+    ParamSpec("Gain"),
+    ParamSpec("Bass"),
+    ParamSpec("Mid"),
+    ParamSpec("Treble"),
+    ParamSpec("Presence"),
+    ParamSpec("Master"),
+)
+
+_P_CAB: tuple[ParamSpec, ...] = (
+    ParamSpec("Level"),
+    ParamSpec("Low Cut", 0, 600, "Hz", _fmt_low_cut),
+    ParamSpec("High Cut", 0, 20000, "Hz", _fmt_high_cut),
+)
+
+_P_DELAY_STD: tuple[ParamSpec, ...] = (
+    ParamSpec("Level"),
+    ParamSpec("Feedback"),
+    ParamSpec("Time", 40, 2500, "ms"),
+)
+
+_P_DELAY_PITCH: tuple[ParamSpec, ...] = (
+    ParamSpec("Level"),
+    ParamSpec("Feedback"),
+    ParamSpec("Time", 40, 2500, "ms"),
+    ParamSpec("Depth"),
+    ParamSpec("Rate"),
+)
+
+_P_REVERB_STD: tuple[ParamSpec, ...] = (
+    ParamSpec("Pre Delay", 0, 200, "ms"),
+    ParamSpec("Level"),
+    ParamSpec("Decay"),
+    ParamSpec("Tone"),
+)
+
+_P_EQ_5BAND: tuple[ParamSpec, ...] = (
+    ParamSpec("100 Hz", 0, 64, "dB", _fmt_eq_gain),
+    ParamSpec("250 Hz", 0, 64, "dB", _fmt_eq_gain),
+    ParamSpec("630 Hz", 0, 64, "dB", _fmt_eq_gain),
+    ParamSpec("1.6 kHz", 0, 64, "dB", _fmt_eq_gain),
+    ParamSpec("4 kHz", 0, 64, "dB", _fmt_eq_gain),
+    ParamSpec("Level"),
+)
+
+_P_EQ_CUSTOM: tuple[ParamSpec, ...] = (
+    ParamSpec("B1 Gain", 0, 64, "dB", _fmt_eq_gain),
+    ParamSpec("B1 Freq", 40, 600, "Hz"),
+    ParamSpec("B1 Q", 2, 100, "", _fmt_eq_q),
+    ParamSpec("B2 Gain", 0, 64, "dB", _fmt_eq_gain),
+    ParamSpec("B2 Freq", 200, 2000, "Hz"),
+    ParamSpec("B2 Q", 2, 100, "", _fmt_eq_q),
+    ParamSpec("B3 Gain", 0, 64, "dB", _fmt_eq_gain),
+    ParamSpec("B3 Freq", 600, 7000, "Hz"),
+    ParamSpec("B3 Q", 2, 100, "", _fmt_eq_q),
+    ParamSpec("B4 Gain", 0, 64, "dB", _fmt_eq_gain),
+    ParamSpec("B4 Freq", 1500, 20000, "Hz"),
+    ParamSpec("B4 Q", 2, 100, "", _fmt_eq_q),
+    ParamSpec("Low Cut", 0, 600, "Hz", _fmt_low_cut),
+    ParamSpec("High Cut", 0, 20000, "Hz", _fmt_high_cut),
+    ParamSpec("Level"),
+)
+
+
+def _build_catalog() -> dict[int, list[FxModelSpec]]:
+    # 1. OD / DS (22 models, 0-based wire modes 0..21)
+    od_rows = [
+        ("Pure Boost", "Based on MOOER Pure Boost"),
+        ("Flex Boost", "Based on MOOER Flex Boost"),
+        ("Tube DR", "Based on B.K. Butler Tubedrive"),
+        ("808", "Based on IBANEZ TS808"),
+        ("Gold Clon", "Based on Klon Centaur Gold"),
+        ("D-Drive", "Based on Barber Direct Drive"),
+        ("Jimmy OD", "Based on Paul Cochrane Timmy OD"),
+        ("Full DR", "Based on Fulltone Fulldrive 2"),
+        ("Beebee Pre", "Based on Xotic BB Preamp"),
+        ("Beebee+", "Based on Xotic BB Plus"),
+        ("Black Rat", "Based on ProCo Rat"),
+        ("Grey Faze", "Based on MOOER Grey Faze"),
+        ("Muffy", "Based on EHX Big Muff"),
+        ("Full DS", "Based on Fulltone GT-500"),
+        ("Shred", "Based on Marshall Shred Master"),
+        ("Riet", "Based on Suhr Riot"),
+        ("MTL Zone", "Based on BOSS Metal Zone"),
+        ("MTL Master", "Based on Digitech Metal Master"),
+        ("Obsessive Dist", "Based on Fulltone OCD"),
+        ("ODR 1", "Based on NOBELS ODR-1 Drive"),
+        ("BE OD", "Based on FRIEDMAN BE-OD Distortion"),
+        ("Solo", "Based on MOOER Solo"),
+    ]
+    od_models = [FxModelSpec(1, idx, name, desc, _P_OD) for idx, (name, desc) in enumerate(od_rows)]
+
+    # 2. AMP (55 built-in models, 0-based wire modes 0..54)
+    amp_rows = [
+        ("65 US DLX", "Based on Fender 65 Deluxe Reverb"),
+        ("65 US TW", "Based on Fender 65 Twin Reverb"),
+        ("59 US Bass", "Based on Fender 59 Bassman"),
+        ("US Sonic", "Based on Fender Super Sonic"),
+        ("US Blues CL", "Based on Fender Blues Deluxe Clean"),
+        ("US Blues OD", "Based on Fender Blues Deluxe Overdrive"),
+        ("E650 CL", "Based on ENGL E650 Clean"),
+        ("Powerbell CL", "Based on ENGL Powerball E645 Clean"),
+        ("Blacknight CL", "Based on ENGL Blackmore Signature Clean"),
+        ("Mark III CL", "Based on MESA Boogie MARK III Clean"),
+        ("Mark V CL", "Based on MESA Boogie MARK V Clean"),
+        ("Tri Rec CL", "Based on MESA Boogie Triple Rectifier Clean"),
+        ("Rockvrb CL", "Based on Orange Rockerverb Clean"),
+        ("Dr Zee 18 JR", "Based on DR.Z Maz18 Jr"),
+        ("Dr Zee Reck", "Based on DR.Z Z-Wreck"),
+        ("Jet 100H CL", "Based on Jet City JCA100H Clean"),
+        ("Jazz 120", "Based on Roland JC-120"),
+        ("UK 30 CL", "Based on VOX AC30 Clean"),
+        ("UK 30 OD", "Based on VOX AC30 Overdrive"),
+        ("HWT 103", "Based on Hiwatt DR-103"),
+        ("PV 5050 CL", "Based on Peavey 5150 Clean"),
+        ("Regal Tone CL", "Based on Tone King Falcon Rhythm"),
+        ("Regal Tone OD1", "Based on Tone King Falcon Tweed"),
+        ("Carol CL", "Based on Two Rock Coral Clean"),
+        ("Cardeff", "Based on Two Rock Cardiff"),
+        ("EV 5050 CL", "Based on EVH 5150 Clean"),
+        ("HT Club CL", "Based on Blackstar HT Stage 100 Clean"),
+        ("Hugen CL", "Based on Diezel Hagen Clean"),
+        ("Koche OD", "Based on Koch Powertone Overdrive"),
+        ("J800", "Based on Marshall JCM800"),
+        ("J900", "Based on Marshall JCM900"),
+        ("PLX 100", "Based on Marshall Plexi 100"),
+        ("E650 DS", "Based on ENGL E650 Distortion"),
+        ("Powerbell DS", "Based on ENGL Powerball E645 Distortion"),
+        ("Blacknight DS", "Based on ENGL Blackmore Signature Distortion"),
+        ("Mark III DS", "Based on MESA Boogie MARK III Distortion"),
+        ("Mark V DS", "Based on MESA Boogie MARK V Distortion"),
+        ("Tri Rec DS", "Based on MESA Boogie Triple Rectifier Distortion"),
+        ("Rockvrb DS", "Based on Orange Rockerverb Distortion"),
+        ("Citrus 30", "Based on Orange AD30"),
+        ("Citrus 50", "Based on Orange OR50"),
+        ("Slow 100 CR", "Based on Soldano SLO-100 Crunch"),
+        ("Slow 100 DS", "Based on Soldano SLO-100 Distortion"),
+        ("Jet 100H OD", "Based on Jet City JCA100H Overdrive"),
+        ("PV 5050 DS", "Based on Peavey 5150 Distortion"),
+        ("Regal Tone OD2", "Based on Tone King Falcon Lead"),
+        ("Carol OD", "Based on Two Rock Coral Overdrive"),
+        ("EV 5050 DS", "Based on EVH 5150 Distortion"),
+        ("HT Club DS", "Based on Blackstar HT Stage 100 Distortion"),
+        ("Hugen OD", "Based on Diezel Hagen Overdrive"),
+        ("Hugen DS", "Based on Diezel Hagen Distortion"),
+        ("Koche DS", "Based on Koch Powertone Distortion"),
+        ("Mvrkbass 500", "Based on Markbass R500 (Bass)"),
+        ("Ampog SVT 4", "Based on Ampeg SVT 4 Pro (Bass)"),
+        ("Akuila 750 CL", "Based on Aguilar DB750 Low Gain (Bass)"),
+    ]
+    amp_models = [FxModelSpec(2, idx, name, desc, _P_AMP) for idx, (name, desc) in enumerate(amp_rows)]
+
+    # 3. CAB / IR (dynamic GIR slots loaded from device; built-in list is empty)
+    cab_models: list[FxModelSpec] = []
+
+    # 4. DYNA (4 models, 0-based wire modes 0..3)
+    dyna_models = [
+        FxModelSpec(4, 0, "Red Comp", "2-knob vintage compressor", (ParamSpec("Sensitivity"), ParamSpec("Level"))),
+        FxModelSpec(
+            4,
+            1,
+            "Yellow Comp",
+            "4-knob optical compressor",
+            (ParamSpec("Attack"), ParamSpec("Ratio"), ParamSpec("Threshold"), ParamSpec("Level")),
+        ),
+        FxModelSpec(4, 2, "Noise Killer", "Hard noise gate", (ParamSpec("Threshold"), ParamSpec("Level"))),
+        FxModelSpec(
+            4,
+            3,
+            "Intel Reducer",
+            "Intelligent noise reducer",
+            (ParamSpec("Threshold"), ParamSpec("Depth"), ParamSpec("Level")),
+        ),
+    ]
+
+    # 5. FILTER (3 models, 0-based wire modes 0..2)
+    filter_models = [
+        FxModelSpec(
+            5,
+            0,
+            "Touch Wah",
+            "Dynamic envelope auto-wah",
+            (ParamSpec("Attack"), ParamSpec("Peak"), ParamSpec("Sensitivity"), ParamSpec("Level")),
+        ),
+        FxModelSpec(
+            5,
+            1,
+            "Auto Wah",
+            "LFO modulated auto-wah",
+            (ParamSpec("Rate"), ParamSpec("Peak"), ParamSpec("Range"), ParamSpec("Level")),
+        ),
+        FxModelSpec(
+            5,
+            2,
+            "Q-Filter",
+            "Static notch/wah resonant filter",
+            (ParamSpec("Rate"), ParamSpec("Q"), ParamSpec("Mix")),
+        ),
+    ]
+
+    # 6. MOD (17 models, 0-based wire modes 0..16)
+    _p_rmt = (ParamSpec("Rate"), ParamSpec("Mix"), ParamSpec("Tone"))
+    _p_rld = (ParamSpec("Rate"), ParamSpec("Level"), ParamSpec("Depth"))
+    _p_rmf = (ParamSpec("Rate"), ParamSpec("Mix"), ParamSpec("Feedback"))
+    _p_chorus = (ParamSpec("Rate"), ParamSpec("Mix"), ParamSpec("Tone"), ParamSpec("Depth"))
+    mod_models = [
+        FxModelSpec(6, 0, "Phaser", "Based on MOOER Ninety Orange", _p_rld),
+        FxModelSpec(6, 1, "Step Phaser", "Stepped square-wave phaser", _p_rld),
+        FxModelSpec(6, 2, "Flanger", "Based on MOOER E-Lady", _p_rmf),
+        FxModelSpec(6, 3, "Jet Flanger", "Based on MOOER Jet Flanger", _p_rmf),
+        FxModelSpec(6, 4, "Tremolo", "Based on MOOER Trelicopter", _p_rmt),
+        FxModelSpec(6, 5, "Stutter", "Rhythmic gate chop effect", _p_rmt),
+        FxModelSpec(6, 6, "Vibrato", "Classic pitch modulation vibrato", _p_rmt),
+        FxModelSpec(6, 7, "Rotary", "Rotary Leslie speaker simulator", _p_rmt),
+        FxModelSpec(6, 8, "Ring", "Ring modulator", _p_rmt),
+        FxModelSpec(
+            6,
+            9,
+            "Poly Shift",
+            "Polyphonic pitch shifter",
+            (ParamSpec("Mix"), ParamSpec("Tone"), ParamSpec("Pitch", 0, 240, "", _fmt_pitch_semi)),
+        ),
+        FxModelSpec(6, 10, "Ana Chorus", "Analog BBD chorus", _p_chorus, dsp_weight=2),
+        FxModelSpec(6, 11, "Tri Chorus", "Multi-voice tri-chorus", _p_chorus, dsp_weight=2),
+        FxModelSpec(6, 12, "Lofi", "Sample-rate & bit crusher", (ParamSpec("Sample"), ParamSpec("Mix"), ParamSpec("Bit"))),
+        FxModelSpec(6, 13, "Slow Gear", "Automatic volume swell", (ParamSpec("Rise"), ParamSpec("Level"))),
+        FxModelSpec(
+            6,
+            14,
+            "Panner",
+            "Stereo auto-panner",
+            (ParamSpec("Rate"), ParamSpec("Tone"), ParamSpec("Depth"), ParamSpec("Duty")),
+        ),
+        FxModelSpec(
+            6,
+            15,
+            "Detune",
+            "Micro-pitch detune doubler",
+            (ParamSpec("Pitch", 0, 200, "", _fmt_detune_cent), ParamSpec("Tone"), ParamSpec("Mix")),
+        ),
+        FxModelSpec(
+            6,
+            16,
+            "Octave",
+            "Dual +/-1 octave generator",
+            (
+                ParamSpec("Sub"),
+                ParamSpec("Sub Tone"),
+                ParamSpec("Upper"),
+                ParamSpec("Upper Tone"),
+                ParamSpec("Dry"),
+            ),
+        ),
+    ]
+
+    # 7. DELAY (12 models, 0-based wire modes 0..11)
+    delay_models = [
+        FxModelSpec(7, 0, "Digital", "80s crisp digital delay", _P_DELAY_STD),
+        FxModelSpec(7, 1, "Analog", "Warm BBD analog delay", _P_DELAY_STD),
+        FxModelSpec(7, 2, "Real Echo", "Natural acoustic echo", _P_DELAY_STD),
+        FxModelSpec(7, 3, "Tape", "70s vintage tape echo", _P_DELAY_STD),
+        FxModelSpec(7, 4, "Mod", "Modulated digital delay", _P_DELAY_STD),
+        FxModelSpec(7, 5, "Reverse", "Reverse playback delay", _P_DELAY_STD),
+        FxModelSpec(7, 6, "PingPong", "Stereo ping-pong delay", _P_DELAY_STD),
+        FxModelSpec(7, 7, "Crystal", "Shimmer octave pitch delay", _P_DELAY_PITCH, dsp_weight=2),
+        FxModelSpec(7, 8, "Rainbow", "Special pitch-shifted delay", _P_DELAY_PITCH, dsp_weight=2),
+        FxModelSpec(
+            7,
+            9,
+            "Vintage Delay",
+            "Lo-bit vintage digital delay",
+            (
+                ParamSpec("Level"),
+                ParamSpec("Feedback"),
+                ParamSpec("Time", 40, 2500, "ms"),
+                ParamSpec("Bit"),
+                ParamSpec("S-Rate"),
+            ),
+        ),
+        FxModelSpec(
+            7,
+            10,
+            "Galaxy Delay",
+            "Auto-swell modulated ambient delay",
+            (
+                ParamSpec("Level"),
+                ParamSpec("Feedback"),
+                ParamSpec("Time", 40, 2500, "ms"),
+                ParamSpec("Mod Rate"),
+                ParamSpec("Mod Depth"),
+                ParamSpec("Attack"),
+            ),
+        ),
+        FxModelSpec(
+            7,
+            11,
+            "Sweep",
+            "Filter-swept modulated delay",
+            (
+                ParamSpec("Level"),
+                ParamSpec("Feedback"),
+                ParamSpec("Time", 40, 2500, "ms"),
+                ParamSpec("Rate"),
+                ParamSpec("Range"),
+            ),
+        ),
+    ]
+
+    # 8. REVERB (9 models, 0-based wire modes 0..8)
+    reverb_models = [
+        FxModelSpec(8, 0, "Room", "Small room reverb", _P_REVERB_STD),
+        FxModelSpec(8, 1, "Hall", "Concert hall reverb", _P_REVERB_STD),
+        FxModelSpec(8, 2, "Plate", "Studio plate reverb", _P_REVERB_STD),
+        FxModelSpec(8, 3, "Spring", "Classic spring reverb tank", _P_REVERB_STD),
+        FxModelSpec(8, 4, "Mod", "Reverb with chorus modulation", _P_REVERB_STD),
+        FxModelSpec(8, 5, "Shimmer", "Sparkling high-octave shimmer reverb", _P_REVERB_STD, dsp_weight=2),
+        FxModelSpec(
+            8,
+            6,
+            "Fl-Reverb",
+            "Reverb with flanger modulation",
+            (
+                ParamSpec("Pre Delay", 0, 200, "ms"),
+                ParamSpec("Level"),
+                ParamSpec("Decay"),
+                ParamSpec("Tone"),
+                ParamSpec("Rate"),
+                ParamSpec("Feedback"),
+                ParamSpec("Mod Delay"),
+                ParamSpec("Mod Level"),
+            ),
+        ),
+        FxModelSpec(8, 7, "Reverse Reverb", "Reverse gated reverb", _P_REVERB_STD),
+        FxModelSpec(
+            8,
+            8,
+            "Dist Reverb",
+            "Reverb with overdrive saturation",
+            (
+                ParamSpec("Pre Delay", 0, 200, "ms"),
+                ParamSpec("Level"),
+                ParamSpec("Decay"),
+                ParamSpec("Tone"),
+                ParamSpec("Gain"),
+                ParamSpec("Dist Level"),
+            ),
+        ),
+    ]
+
+    # 9. EQ (2 models, 0-based wire modes 0..1)
+    eq_models = [
+        FxModelSpec(9, 0, "5 Bands EQ", "Simple amp-style 5-band graphic EQ", _P_EQ_5BAND),
+        FxModelSpec(9, 1, "Custom EQ", "4-band parametric EQ with Low/High Cut", _P_EQ_CUSTOM),
+    ]
+
+    return {
+        1: od_models,
+        2: amp_models,
+        3: cab_models,
+        4: dyna_models,
+        5: filter_models,
+        6: mod_models,
+        7: delay_models,
+        8: reverb_models,
+        9: eq_models,
+    }
+
+
+BUILTIN_CATALOG: dict[int, list[FxModelSpec]] = _build_catalog()
+
+
+def total_builtin_models() -> int:
+    return sum(len(models) for models in BUILTIN_CATALOG.values())
+
+
+def get_category(fx_type: int) -> CategorySpec:
+    return CATEGORIES.get(fx_type, CategorySpec(fx_type, f"FX{fx_type}", f"Type {fx_type}", "#64748B"))
+
+
+def get_models_for_category(
+    fx_type: int,
+    gnr_names: dict[int, str] | None = None,
+    gir_names: dict[int, str] | None = None,
+) -> list[FxModelSpec]:
+    """Return all selectable models for `fx_type`, appending custom GNR (AMP) or GIR (CAB) slots."""
+    models = list(BUILTIN_CATALOG.get(fx_type, ()))
+    if fx_type == 2 and gnr_names:
+        for slot_id in sorted(gnr_names):
+            name = gnr_names[slot_id]
+            models.append(
+                FxModelSpec(
+                    fx_type=2,
+                    mode=100 + (slot_id - 1),
+                    name=f"[GNR #{slot_id}] {name}",
+                    description=f"Custom MNRS Amp capture (GNR slot #{slot_id})",
+                    params=_P_AMP,
+                    dsp_weight=2,
+                )
+            )
+    elif fx_type == 3 and gir_names:
+        for slot_id in sorted(gir_names):
+            name = gir_names[slot_id]
+            models.append(
+                FxModelSpec(
+                    fx_type=3,
+                    mode=100 + (slot_id - 1),
+                    name=f"[GIR #{slot_id}] {name}",
+                    description=f"Custom Cabinet IR (GIR slot #{slot_id})",
+                    params=_P_CAB,
+                    dsp_weight=1,
+                )
+            )
+    return models
+
+
+def resolve_fx_model(
+    fx_type: int,
+    mode: int,
+    custom_name: str = "",
+    gnr_names: dict[int, str] | None = None,
+    gir_names: dict[int, str] | None = None,
+) -> FxModelSpec:
+    """Resolve wire `(fx_type, mode)` to an FxModelSpec (handles built-ins, GNR/GIR >=100, and embedded 200)."""
+    # 1. Custom / embedded MNRS GNR (AMP) or GIR (CAB)
+    if fx_type == 2 and mode >= 100:
+        if mode == 200:
+            label = custom_name or "Preset MNRS Amp"
+            return FxModelSpec(2, 200, f"[MNRS] {label}", "Preset-embedded MNRS Amp model", _P_AMP, dsp_weight=2)
+        slot_id = (mode - 100) + 1
+        label = custom_name or (gnr_names.get(slot_id) if gnr_names else None) or f"GNR Slot #{slot_id}"
+        return FxModelSpec(2, mode, f"[GNR #{slot_id}] {label}", "Custom MNRS Amp capture", _P_AMP, dsp_weight=2)
+
+    if fx_type == 3:
+        if mode == 200:
+            label = custom_name or "Preset MNRS Cab IR"
+            return FxModelSpec(3, 200, f"[GIR] {label}", "Preset-embedded Cabinet IR", _P_CAB, dsp_weight=1)
+        if mode >= 100:
+            slot_id = (mode - 100) + 1
+            label = custom_name or (gir_names.get(slot_id) if gir_names else None) or f"GIR Slot #{slot_id}"
+            return FxModelSpec(3, mode, f"[GIR #{slot_id}] {label}", "Custom Cabinet IR", _P_CAB, dsp_weight=1)
+        label = custom_name or f"Cab IR #{mode + 1}"
+        return FxModelSpec(3, mode, label, "Cabinet IR", _P_CAB, dsp_weight=1)
+
+    # 2. Built-in 0-based model lookup
+    models = BUILTIN_CATALOG.get(fx_type, ())
+    if 0 <= mode < len(models):
+        return models[mode]
+
+    # 3. Safe fallback for unknown/future firmware models
+    cat = get_category(fx_type)
+    return FxModelSpec(
+        fx_type=fx_type,
+        mode=mode,
+        name=f"{cat.short_name} #{mode}",
+        description=f"Unmapped {cat.display_name} model (mode={mode})",
+        params=tuple(ParamSpec(f"Param {i + 1}") for i in range(8)),
+        dsp_weight=1,
+    )

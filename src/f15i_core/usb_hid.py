@@ -245,7 +245,7 @@ class UsbHidTransport:
             except Exception:
                 pass
 
-    async def send_payload(self, payload: bytes) -> bytes:
+    async def send_payload(self, payload: bytes, timeout: float = 2.0) -> bytes:
         """Frame and send payload over USB HID in 65-byte chunked Output Reports."""
         if self._dev is None:
             raise RuntimeError("Not connected to F15i USB HID")
@@ -265,7 +265,10 @@ class UsbHidTransport:
                         if written < 0:
                             raise OSError(f"HID write failed (returned {written})")
 
-            await asyncio.to_thread(_write_all)
+            try:
+                await asyncio.wait_for(asyncio.to_thread(_write_all), timeout=timeout)
+            except asyncio.TimeoutError as exc:
+                raise TimeoutError("USB HID write timed out (device unresponsive or disconnected)") from exc
         return frame
 
     async def request(

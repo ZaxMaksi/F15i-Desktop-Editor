@@ -273,6 +273,45 @@ def cmd_ack_drum() -> bytes:
     return bytes([Cmd.DRUM_STATE_ACK, 0x01])
 
 
+def cmd_fx_add(seq: int, pos_1based: int, fx_type: int, mode: int) -> bytes:
+    """CMD 0x2D action=1: Add FX block at 1-based position (seq 0..49)."""
+    return bytes([Cmd.SEND_FX_ACTION, seq % 50, 1, pos_1based, fx_type, mode & 0xFF])
+
+
+def cmd_fx_replace(seq: int, pos_1based: int, fx_type: int, mode: int) -> bytes:
+    """CMD 0x2D action=2: Replace FX block at 1-based position (seq 100..149)."""
+    return bytes([Cmd.SEND_FX_ACTION, 100 + (seq % 50), 2, pos_1based, fx_type, mode & 0xFF])
+
+
+def cmd_fx_delete(seq: int, pos_1based: int) -> bytes:
+    """CMD 0x2D action=3: Delete FX block at 1-based position (seq 50..99)."""
+    return bytes([Cmd.SEND_FX_ACTION, 50 + (seq % 50), 3, pos_1based])
+
+
+def cmd_fx_move(seq: int, from_1based: int, to_1based: int) -> bytes:
+    """CMD 0x2D action=4: Move FX block from `from_1based` to `to_1based` (seq 150..199)."""
+    return bytes([Cmd.SEND_FX_ACTION, 150 + (seq % 50), 4, from_1based, to_1based])
+
+
+def cmd_save_preset(slot_1based: int, name: str) -> bytes:
+    """CMD 0x2F: Save active preset into `slot_1based` (1..80) with 20-byte UTF-8 name."""
+    if not (1 <= slot_1based <= 80):
+        raise ValueError(f"slot_1based must be 1..80, got {slot_1based}")
+    encoded = name.strip().encode("utf-8")[:20]
+    padded = encoded + bytes(20 - len(encoded))
+    return bytes([Cmd.SAVE_PRESET, slot_1based]) + padded
+
+
+def cmd_enter_page(page_id: int) -> bytes:
+    """CMD 0x43: Enter tool/mode page on device (e.g. tuner)."""
+    return bytes([Cmd.ENTER_PAGE, page_id & 0xFF])
+
+
+def cmd_switch_drum(state: int) -> bytes:
+    """CMD 0x47: Start/stop drum machine."""
+    return bytes([Cmd.SWITCH_DRUM_STATE, state & 0xFF])
+
+
 # ---------------------------------------------------------------------------
 # Parsed domain structures & parsers (all receive `data` WITHOUT CMD byte)
 # ---------------------------------------------------------------------------
@@ -503,6 +542,12 @@ class GlobalParams:
     def global_eq(self) -> list[int]:
         return list(self.raw[2:6]) if len(self.raw) >= 6 else []
 
+    @global_eq.setter
+    def global_eq(self, values: list[int]) -> None:
+        if len(self.raw) >= 6 and len(values) == 4:
+            for i, v in enumerate(values):
+                self.raw[2 + i] = max(0, min(100, int(v)))
+
     @property
     def bluetooth_name(self) -> str:
         return _decode_padded_text(bytes(self.raw[8:28])) if len(self.raw) >= 28 else ""
@@ -511,25 +556,55 @@ class GlobalParams:
     def bluetooth_switch(self) -> int:
         return self.raw[28] if len(self.raw) > 28 else 0
 
+    @bluetooth_switch.setter
+    def bluetooth_switch(self, value: int) -> None:
+        if len(self.raw) > 28:
+            self.raw[28] = 1 if value else 0
+
     @property
     def bluetooth_vol(self) -> int:
         return self.raw[29] if len(self.raw) > 29 else 0
+
+    @bluetooth_vol.setter
+    def bluetooth_vol(self, value: int) -> None:
+        if len(self.raw) > 29:
+            self.raw[29] = max(0, min(100, int(value)))
 
     @property
     def usb_switch(self) -> int:
         return self.raw[30] if len(self.raw) > 30 else 0
 
+    @usb_switch.setter
+    def usb_switch(self, value: int) -> None:
+        if len(self.raw) > 30:
+            self.raw[30] = 1 if value else 0
+
     @property
     def usb_vol(self) -> int:
         return self.raw[31] if len(self.raw) > 31 else 0
+
+    @usb_vol.setter
+    def usb_vol(self, value: int) -> None:
+        if len(self.raw) > 31:
+            self.raw[31] = max(0, min(100, int(value)))
 
     @property
     def instrument_switch(self) -> int:
         return self.raw[32] if len(self.raw) > 32 else 0
 
+    @instrument_switch.setter
+    def instrument_switch(self, value: int) -> None:
+        if len(self.raw) > 32:
+            self.raw[32] = 1 if value else 0
+
     @property
     def instrument_vol(self) -> int:
         return self.raw[33] if len(self.raw) > 33 else 0
+
+    @instrument_vol.setter
+    def instrument_vol(self, value: int) -> None:
+        if len(self.raw) > 33:
+            self.raw[33] = max(0, min(100, int(value)))
 
     @property
     def drum_bpm(self) -> int:
@@ -539,13 +614,28 @@ class GlobalParams:
     def master_switch(self) -> int:
         return self.raw[50] if len(self.raw) > 50 else 0
 
+    @master_switch.setter
+    def master_switch(self, value: int) -> None:
+        if len(self.raw) > 50:
+            self.raw[50] = 1 if value else 0
+
     @property
     def master_vol(self) -> int:
         return self.raw[51] if len(self.raw) > 51 else 0
 
+    @master_vol.setter
+    def master_vol(self, value: int) -> None:
+        if len(self.raw) > 51:
+            self.raw[51] = max(0, min(100, int(value)))
+
     @property
     def language(self) -> int:
         return self.raw[80] if len(self.raw) > 80 else 1
+
+    @language.setter
+    def language(self, value: int) -> None:
+        if len(self.raw) > 80:
+            self.raw[80] = 1 if value else 0
 
 
 def parse_global_params(data: bytes) -> GlobalParams:
