@@ -6,6 +6,7 @@ from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
+    QFileDialog,
     QFrame,
     QGridLayout,
     QGroupBox,
@@ -15,7 +16,9 @@ from PySide6.QtWidgets import (
     QListWidget,
     QListWidgetItem,
     QMainWindow,
+    QMenu,
     QMessageBox,
+    QProgressBar,
     QPushButton,
     QScrollArea,
     QSlider,
@@ -34,6 +37,7 @@ from f15i_core.device import DeviceSnapshot
 from f15i_core.protocol import FxSlot, GlobalParams, PresetData
 
 from .bridge import AsyncDeviceBridge
+from .phase3_tabs import MnrsManagerTab, ToolsTab
 from .widgets import AddFxDialog, RotaryKnob, SavePresetDialog, SignalBlockCard
 
 DARK_THEME_QSS = """
@@ -211,11 +215,11 @@ QStatusBar {
 class MainWindow(QMainWindow):
     """MOOER F15i Desktop Editor main window."""
 
-    def __init__(self, auto_connect: bool = True) -> None:
+    def __init__(self, auto_connect: bool = True, demo_mode: bool = False) -> None:
         super().__init__()
         self.setWindowTitle("MOOER F15i Desktop Editor")
-        self.resize(1280, 780)
-        self.setMinimumSize(980, 640)
+        self.resize(1320, 820)
+        self.setMinimumSize(1020, 660)
 
         self.bridge = AsyncDeviceBridge(self)
         self._snapshot = DeviceSnapshot()
@@ -228,7 +232,9 @@ class MainWindow(QMainWindow):
         self._wire_bridge()
         self._update_connection_controls(False, "Disconnected")
 
-        if auto_connect:
+        if demo_mode:
+            QTimer.singleShot(150, self.bridge.connect_mock)
+        elif auto_connect:
             QTimer.singleShot(200, self.bridge.connect_auto)
 
     # ------------------------------------------------------------------
@@ -245,27 +251,49 @@ class MainWindow(QMainWindow):
         # 1. Top Header Bar
         outer.addWidget(self._build_top_bar())
 
+        # 1b. USB Transfer Lock Banner (CMD 0x9B)
+        self._usb_lock_banner = QLabel(
+            "USB Transfer Mode active on F15i (CMD 0x9B) — editing is temporarily locked until transfer finishes."
+        )
+        self._usb_lock_banner.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._usb_lock_banner.setVisible(False)
+        self._usb_lock_banner.setStyleSheet(
+            "background-color: #7C2D12; color: #FED7AA; padding: 6px 12px; font-weight: 700;"
+        )
+        outer.addWidget(self._usb_lock_banner)
+
         # 2. Main Split Body: Left Preset Sidebar + Right Tabs
-        splitter = QSplitter(Qt.Orientation.Horizontal)
-        splitter.setHandleWidth(2)
-        splitter.setContentsMargins(12, 12, 12, 8)
-        splitter.addWidget(self._build_preset_sidebar())
-        splitter.addWidget(self._build_main_tabs())
-        splitter.setSizes([270, 990])
-        splitter.setStretchFactor(0, 0)
-        splitter.setStretchFactor(1, 1)
+        self._main_splitter = QSplitter(Qt.Orientation.Horizontal)
+        self._main_splitter.setHandleWidth(2)
+        self._main_splitter.setContentsMargins(12, 12, 12, 8)
+        self._main_splitter.addWidget(self._build_preset_sidebar())
+        self._main_splitter.addWidget(self._build_main_tabs())
+        self._main_splitter.setSizes([280, 1020])
+        self._main_splitter.setStretchFactor(0, 0)
+        self._main_splitter.setStretchFactor(1, 1)
 
         body_wrap = QWidget()
         body_lay = QVBoxLayout(body_wrap)
         body_lay.setContentsMargins(12, 12, 12, 8)
-        body_lay.addWidget(splitter)
+        body_lay.addWidget(self._main_splitter)
         outer.addWidget(body_wrap, 1)
 
         # 3. Status Bar
+        self._status_progress = QProgressBar()
+        self._status_progress.setFixedWidth(220)
+        self._status_progress.setFixedHeight(14)
+        self._status_progress.setVisible(False)
+        self._status_progress.setStyleSheet(
+            "QProgressBar { background-color: #1A1F2B; border: 1px solid #303746; border-radius: 4px; "
+            "text-align: center; font-size: 10px; color: #F8FAFC; } "
+            "QProgressBar::chunk { background-color: #2563EB; border-radius: 3px; }"
+        )
+        self.statusBar().addPermanentWidget(self._status_progress)
+
         self._lbl_crc = QLabel("CRC Errors: 0")
         self._lbl_crc.setStyleSheet("color: #64748B; padding-right: 10px;")
         self.statusBar().addPermanentWidget(self._lbl_crc)
-        self.statusBar().showMessage("Ready — connect your MOOER F15i via USB-C")
+        self.statusBar().showMessage("Ready — connect your MOOER F15i via USB-C, BLE, or Demo Mode")
 
     def _build_top_bar(self) -> QFrame:
         bar = QFrame()
@@ -298,9 +326,18 @@ class MainWindow(QMainWindow):
             "padding: 3px 8px; font-size: 11px; font-weight: 600;"
         )
 
-        self._btn_connect = QPushButton("Connect USB")
+        self._btn_connect = QPushButton("Connect")
         self._btn_connect.setObjectName("PrimaryBtn")
         self._btn_connect.clicked.connect(self._on_connect_clicked)
+
+        self._btn_conn_opts = QPushButton("Mode")
+        conn_menu = QMenu(self)
+        conn_menu.addAction("Auto (USB-C -> BLE)", self.bridge.connect_auto)
+        conn_menu.addAction("USB-C HID Only", self.bridge.connect_usb)
+        conn_menu.addAction("Bluetooth LE Only", self.bridge.connect_ble)
+        conn_menu.addSeparator()
+        conn_menu.addAction("Demo Emulator (Offline)", self.bridge.connect_mock)
+        self._btn_conn_opts.setMenu(conn_menu)
 
         self._btn_refresh = QPushButton("Sync")
         self._btn_refresh.clicked.connect(self.bridge.refresh_all)
@@ -317,6 +354,7 @@ class MainWindow(QMainWindow):
         lay.addStretch()
         lay.addWidget(self._btn_refresh)
         lay.addWidget(self._btn_save)
+        lay.addWidget(self._btn_conn_opts)
         lay.addWidget(self._btn_connect)
         return bar
 
@@ -346,13 +384,32 @@ class MainWindow(QMainWindow):
         self._list_presets = QListWidget()
         self._list_presets.itemClicked.connect(self._on_preset_item_clicked)
         lay.addWidget(self._list_presets, 1)
+
+        # Phase 3: Preset Export / Import (.preset binary & .f15preset.json)
+        io_row = QHBoxLayout()
+        io_row.setSpacing(6)
+        self._btn_export_preset = QPushButton("Export...")
+        self._btn_export_preset.setToolTip("Export active preset as native .preset or .f15preset.json")
+        self._btn_export_preset.clicked.connect(self._on_export_preset_clicked)
+
+        self._btn_import_preset = QPushButton("Import...")
+        self._btn_import_preset.setToolTip("Import .preset binary or .f15preset.json into active preset")
+        self._btn_import_preset.clicked.connect(self._on_import_preset_clicked)
+
+        io_row.addWidget(self._btn_export_preset)
+        io_row.addWidget(self._btn_import_preset)
+        lay.addLayout(io_row)
         return panel
 
     def _build_main_tabs(self) -> QTabWidget:
-        tabs = QTabWidget()
-        tabs.addTab(self._build_tone_editor_tab(), "Tone Editor")
-        tabs.addTab(self._build_mixer_tab(), "Mixer & Global")
-        return tabs
+        self._tabs = QTabWidget()
+        self._mnrs_tab = MnrsManagerTab(self.bridge, self)
+        self._tools_tab = ToolsTab(self.bridge, self)
+        self._tabs.addTab(self._build_tone_editor_tab(), "Tone Editor")
+        self._tabs.addTab(self._build_mixer_tab(), "Mixer & Global")
+        self._tabs.addTab(self._mnrs_tab, "MNRS (GNR / GIR)")
+        self._tabs.addTab(self._tools_tab, "Tools")
+        return self._tabs
 
     def _build_tone_editor_tab(self) -> QWidget:
         page = QWidget()
@@ -529,8 +586,41 @@ class MainWindow(QMainWindow):
             eq_lay.addWidget(val_lbl, i, 2)
             self._eq_controls.append((sld, val_lbl))
 
+        self._btn_factory_eq = QPushButton("Reset Factory EQ")
+        self._btn_factory_eq.setToolTip("Load factory Global EQ defaults from F15i (CMD 0x17)")
+        self._btn_factory_eq.clicked.connect(self.bridge.reset_factory_eq)
+        eq_lay.addWidget(self._btn_factory_eq, 4, 0, 1, 3)
+
         top_row.addWidget(grp_eq, 2)
         lay.addLayout(top_row)
+
+        # Phase 3: Device Settings (Bluetooth Rename + Language)
+        grp_sys = QGroupBox("Device Settings (Bluetooth Rename & Language)")
+        sys_lay = QHBoxLayout(grp_sys)
+        sys_lay.setSpacing(10)
+
+        lbl_bt = QLabel("Bluetooth Name (max 20B):")
+        self._edt_bt_name = QLineEdit()
+        self._edt_bt_name.setPlaceholderText("F15i")
+        self._edt_bt_name.setMaximumWidth(240)
+        self._btn_bt_apply = QPushButton("Rename BT")
+        self._btn_bt_apply.setObjectName("PrimaryBtn")
+        self._btn_bt_apply.clicked.connect(self._on_apply_bt_name)
+
+        lbl_lang = QLabel("Device Language:")
+        self._cmb_language = QComboBox()
+        self._cmb_language.addItem("English", 1)
+        self._cmb_language.addItem("简体中文", 0)
+        self._cmb_language.currentIndexChanged.connect(self._on_language_changed)
+
+        sys_lay.addWidget(lbl_bt)
+        sys_lay.addWidget(self._edt_bt_name)
+        sys_lay.addWidget(self._btn_bt_apply)
+        sys_lay.addSpacing(20)
+        sys_lay.addWidget(lbl_lang)
+        sys_lay.addWidget(self._cmb_language)
+        sys_lay.addStretch()
+        lay.addWidget(grp_sys)
 
         # Device Info & Custom MNRS Slots Summary
         grp_info = QGroupBox("Device Info & Custom MNRS Slots (GNR / GIR)")
@@ -555,6 +645,32 @@ class MainWindow(QMainWindow):
         self.bridge.status_message.connect(self._on_status_message)
         self.bridge.error_occurred.connect(self._on_error)
         self.bridge.busy_changed.connect(self._on_busy_changed)
+
+        # Phase 3 signal wiring
+        self.bridge.transfer_progress.connect(self._on_transfer_progress)
+        self.bridge.transfer_finished.connect(self._on_transfer_finished)
+        self.bridge.tuner_updated.connect(self._tools_tab.on_tuner_reading)
+        self.bridge.tool_page_updated.connect(self._tools_tab.on_tool_page_changed)
+        self.bridge.drum_state_updated.connect(self._tools_tab.on_drum_state)
+        self.bridge.looper_state_updated.connect(self._tools_tab.on_looper_state)
+        self.bridge.looper_progress_updated.connect(self._tools_tab.on_looper_progress)
+        self.bridge.looper_tracks_updated.connect(self._tools_tab.on_looper_tracks)
+        self.bridge.usb_transfer_lock_changed.connect(self._on_usb_transfer_lock)
+
+    def _on_transfer_progress(self, current: int, total: int, label: str) -> None:
+        self._status_progress.setVisible(True)
+        self._status_progress.setMaximum(max(1, total))
+        self._status_progress.setValue(min(current, total))
+        self._status_progress.setFormat(f"{label} (%p%)")
+        self._mnrs_tab.set_progress(current, total, label)
+
+    def _on_transfer_finished(self, _msg: str) -> None:
+        self._status_progress.setVisible(False)
+        self._mnrs_tab.clear_progress()
+
+    def _on_usb_transfer_lock(self, locked: bool) -> None:
+        self._usb_lock_banner.setVisible(locked)
+        self._main_splitter.setEnabled(not locked)
 
     def _on_busy_changed(self, busy: bool) -> None:
         self.setCursor(Qt.CursorShape.WaitCursor if busy else Qt.CursorShape.ArrowCursor)
@@ -588,10 +704,14 @@ class MainWindow(QMainWindow):
                 "background-color: #27272A; color: #A1A1AA; border-radius: 10px; "
                 "padding: 3px 10px; font-size: 11px; font-weight: 700;"
             )
-            self._btn_connect.setText("Connect USB")
+            self._btn_connect.setText("Connect")
             self._btn_connect.setObjectName("PrimaryBtn")
             self._lbl_fw_badge.setText("FW --")
             self._lbl_batt_badge.setText("BAT --")
+            self._status_progress.setVisible(False)
+            self._mnrs_tab.clear_progress()
+            self._usb_lock_banner.setVisible(False)
+            self._main_splitter.setEnabled(True)
 
         # Refresh stylesheet for dynamic objectName switch
         self._btn_connect.style().unpolish(self._btn_connect)
@@ -600,14 +720,22 @@ class MainWindow(QMainWindow):
         for w in (
             self._btn_refresh,
             self._btn_save,
+            self._btn_export_preset,
+            self._btn_import_preset,
             self._btn_add_fx,
             self._cmb_insp_model,
             self._btn_insp_bypass,
             self._btn_move_left,
             self._btn_move_right,
             self._btn_delete_fx,
+            self._btn_factory_eq,
+            self._edt_bt_name,
+            self._btn_bt_apply,
+            self._cmb_language,
         ):
             w.setEnabled(connected)
+        self._mnrs_tab.set_connected(connected)
+        self._tools_tab.set_connected(connected)
 
     # ------------------------------------------------------------------
     # State Rendering
@@ -629,6 +757,8 @@ class MainWindow(QMainWindow):
         else:
             self._clear_chain_and_inspector()
         self._render_device_summary()
+        self._mnrs_tab.update_from_snapshot(snap)
+        self._tools_tab.update_from_snapshot(snap)
         self._lbl_crc.setText(f"CRC Errors: {self.bridge.device.crc_errors}")
 
     def _rebuild_preset_list(self) -> None:
@@ -720,6 +850,7 @@ class MainWindow(QMainWindow):
             )
             card.clicked.connect(self._on_slot_selected)
             card.toggled.connect(self.bridge.set_fx_enabled)
+            card.moved.connect(self._on_drag_move_slot)
             self._chain_row.addWidget(card)
 
         arrow_end = QLabel("->")
@@ -878,6 +1009,11 @@ class MainWindow(QMainWindow):
             self._selected_slot_pos = next_pos
             self.bridge.add_fx(next_pos, fx_type, mode)
 
+    def _on_drag_move_slot(self, from_pos: int, to_pos: int) -> None:
+        if from_pos != to_pos:
+            self._selected_slot_pos = to_pos
+            self.bridge.move_fx(from_pos, to_pos)
+
     def _on_move_slot(self, delta: int) -> None:
         slot = self._current_selected_slot()
         if slot is None or self._snapshot.active_preset is None:
@@ -915,6 +1051,30 @@ class MainWindow(QMainWindow):
             if name:
                 self.bridge.save_preset(slot_id, name)
 
+    def _on_export_preset_clicked(self) -> None:
+        preset = self._snapshot.active_preset
+        if preset is None:
+            return
+        safe_name = "".join(c if c.isalnum() or c in " _-" else "_" for c in preset.name).strip() or f"preset_{preset.preset_id:02d}"
+        path, _ = QFileDialog.getSaveFileName(
+            self,
+            "Export Preset",
+            f"{preset.preset_id:02d}_{safe_name}.preset",
+            "MOOER Binary Preset (*.preset);;F15i Readable JSON (*.f15preset.json *.json)",
+        )
+        if path:
+            self.bridge.export_preset_to_file(path)
+
+    def _on_import_preset_clicked(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            "Import Preset",
+            "",
+            "F15i Presets (*.preset *.f15preset.json *.json);;All Files (*.*)",
+        )
+        if path:
+            self.bridge.import_preset_from_file(path)
+
     # ------------------------------------------------------------------
     # Mixer & Global Tab
     # ------------------------------------------------------------------
@@ -941,9 +1101,33 @@ class MainWindow(QMainWindow):
                 v = eq_vals[i] if i < len(eq_vals) else 0
                 sld.setValue(v)
                 lbl.setText(str(v))
+
+            if not self._edt_bt_name.hasFocus():
+                self._edt_bt_name.setText(gp.bluetooth_name)
+            lang_idx = self._cmb_language.findData(gp.language)
+            if lang_idx >= 0:
+                self._cmb_language.setCurrentIndex(lang_idx)
+            self._tools_tab.update_from_global(gp)
         finally:
             self._suppress_ui_signals = False
         self._render_device_summary()
+
+    def _on_apply_bt_name(self) -> None:
+        name = self._edt_bt_name.text().strip()
+        if not name:
+            QMessageBox.warning(self, "Bluetooth Name", "Bluetooth name cannot be empty.")
+            return
+        if len(name.encode("utf-8")) > 20:
+            QMessageBox.warning(self, "Bluetooth Name", "Bluetooth name must be at most 20 UTF-8 bytes.")
+            return
+        self.bridge.set_global_mixer(bluetooth_name=name)
+        self.statusBar().showMessage(f"Updated Bluetooth name to '{name}'")
+
+    def _on_language_changed(self, _index: int) -> None:
+        if self._suppress_ui_signals:
+            return
+        lang = int(self._cmb_language.currentData() if self._cmb_language.currentData() is not None else 1)
+        self.bridge.set_global_mixer(language=lang)
 
     def _on_mixer_slider(self, lbl: QLabel, kwarg: str, val: int) -> None:
         lbl.setText(str(val))
@@ -992,5 +1176,6 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------
 
     def closeEvent(self, event: object) -> None:  # noqa: N802
+        self._tools_tab.shutdown()
         self.bridge.shutdown()
         super().closeEvent(event)  # type: ignore[arg-type]

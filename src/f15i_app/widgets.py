@@ -1,12 +1,24 @@
-"""Custom guitar-editor PySide6 widgets: RotaryKnob, SignalBlockCard, AddFxDialog, SavePresetDialog."""
+"""Custom guitar-editor PySide6 widgets: RotaryKnob, SignalBlockCard (with Drag&Drop), TunerGaugeWidget, dialogs."""
 
 from __future__ import annotations
 
 import math
 
-from PySide6.QtCore import QPointF, QRectF, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QMouseEvent, QPainter, QPen, QWheelEvent
+from PySide6.QtCore import QMimeData, QPoint, QPointF, QRectF, Qt, Signal
+from PySide6.QtGui import (
+    QColor,
+    QDrag,
+    QDragEnterEvent,
+    QDragLeaveEvent,
+    QDropEvent,
+    QFont,
+    QMouseEvent,
+    QPainter,
+    QPen,
+    QWheelEvent,
+)
 from PySide6.QtWidgets import (
+    QApplication,
     QComboBox,
     QDialog,
     QDialogButtonBox,
@@ -27,6 +39,8 @@ from f15i_core.catalog import (
     ParamSpec,
     get_models_for_category,
 )
+
+SLOT_MIME_TYPE = "application/x-f15i-slot"
 
 
 class RotaryKnob(QWidget):
@@ -174,10 +188,11 @@ class RotaryKnob(QWidget):
 
 
 class SignalBlockCard(QFrame):
-    """One FX pedal block card in the horizontal signal chain."""
+    """One FX pedal block card in the horizontal signal chain with Drag-and-Drop reordering."""
 
     clicked = Signal(int)          # pos_1based
     toggled = Signal(int, bool)    # pos_1based, new_enabled
+    moved = Signal(int, int)       # from_pos_1based, to_pos_1based
 
     def __init__(
         self,
@@ -194,10 +209,14 @@ class SignalBlockCard(QFrame):
         self._color_hex = color_hex
         self._enabled = enabled
         self._selected = selected
+        self._drop_hover = False
+        self._drag_start_pos: QPoint | None = None
 
         self.setFixedSize(134, 118)
-        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setCursor(Qt.CursorShape.OpenHandCursor)
+        self.setAcceptDrops(True)
         self.setObjectName("SignalBlockCard")
+        self.setToolTip("Click to edit · Drag onto another block to reorder")
 
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 8)
@@ -256,9 +275,17 @@ class SignalBlockCard(QFrame):
         btn_row.addWidget(self._btn_bypass)
         root.addLayout(btn_row)
 
-        border_color = "#F8FAFC" if selected else ("#3B4354" if enabled else "#232833")
-        border_w = 2 if selected else 1
-        bg = "#1D222D" if selected else ("#171B24" if enabled else "#13161D")
+        self._apply_card_style()
+
+    def _apply_card_style(self) -> None:
+        if self._drop_hover:
+            border_color = "#38BDF8"
+            border_w = 2
+            bg = "#1E293B"
+        else:
+            border_color = "#F8FAFC" if self._selected else ("#3B4354" if self._enabled else "#232833")
+            border_w = 2 if self._selected else 1
+            bg = "#1D222D" if self._selected else ("#171B24" if self._enabled else "#13161D")
         self.setStyleSheet(
             f"QFrame#SignalBlockCard {{ background-color: {bg}; border: {border_w}px solid {border_color}; "
             "border-radius: 8px; }"
@@ -266,8 +293,139 @@ class SignalBlockCard(QFrame):
 
     def mousePressEvent(self, event: QMouseEvent) -> None:  # noqa: N802
         if event.button() == Qt.MouseButton.LeftButton:
+            self._drag_start_pos = event.position().toPoint()
             self.clicked.emit(self.pos_1based)
             event.accept()
+
+    def mouseMoveEvent(self, event: QMouseEvent) -> None:  # noqa: N802
+        if not (event.buttons() & Qt.MouseButton.LeftButton) or self._drag_start_pos is None:
+            return
+        dist = (event.position().toPoint() - self._drag_start_pos).manhattanLength()
+        if dist < QApplication.startDragDistance():
+            return
+        drag = QDrag(self)
+        mime = QMimeData()
+        mime.setData(SLOT_MIME_TYPE, str(self.pos_1based).encode("ascii"))
+        drag.setMimeData(mime)
+        drag.setPixmap(self.grab())
+        drag.setHotSpot(event.position().toPoint())
+        self._drag_start_pos = None
+        drag.exec(Qt.DropAction.MoveAction)
+
+    def dragEnterEvent(self, event: QDragEnterEvent) -> None:  # noqa: N802
+        if event.mimeData().hasFormat(SLOT_MIME_TYPE):
+            try:
+                src = int(bytes(event.mimeData().data(SLOT_MIME_TYPE)).decode("ascii"))
+            except ValueError:
+                return
+            if src != self.pos_1based:
+                self._drop_hover = True
+                self._apply_card_style()
+                event.acceptProposedAction()
+
+    def dragLeaveEvent(self, _event: QDragLeaveEvent) -> None:  # noqa: N802
+        if self._drop_hover:
+            self._drop_hover = False
+            self._apply_card_style()
+
+    def dropEvent(self, event: QDropEvent) -> None:  # noqa: N802
+        self._drop_hover = False
+        self._apply_card_style()
+        if event.mimeData().hasFormat(SLOT_MIME_TYPE):
+            try:
+                src = int(bytes(event.mimeData().data(SLOT_MIME_TYPE)).decode("ascii"))
+            except ValueError:
+                return
+            if src != self.pos_1based:
+                event.acceptProposedAction()
+                self.moved.emit(src, self.pos_1based)
+
+
+class TunerGaugeWidget(QWidget):
+    """Chromatic pitch gauge for hardware CMD 0x45 and USB Audio tuner readings (-50..+50 cents)."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._note = "--"
+        self._cents = 0
+        self._active = False
+        self._freq_hz = 0.0
+        self.setMinimumSize(360, 175)
+
+    def set_reading(self, note: str, cents: int, active: bool, freq_hz: float = 0.0) -> None:
+        self._note = note if active else "--"
+        self._cents = max(-50, min(50, int(cents)))
+        self._active = active
+        self._freq_hz = float(freq_hz) if active else 0.0
+        self.update()
+
+    def paintEvent(self, _event: object) -> None:  # noqa: N802
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+
+        w, h = self.width(), self.height()
+        in_tune = self._active and abs(self._cents) <= 3
+
+        # Background card
+        p.setPen(QPen(QColor("#242936"), 1.5))
+        p.setBrush(QColor("#12151D"))
+        p.drawRoundedRect(QRectF(2, 2, w - 4, h - 4), 10, 10)
+
+        # Scale bar (-50 .. 0 .. +50)
+        bar_x = 34.0
+        bar_w = w - 68.0
+        bar_y = 40.0
+        mid_x = bar_x + bar_w / 2.0
+
+        # Draw tick marks every 10 cents
+        for ct in range(-50, 51, 5):
+            tx = mid_x + (ct / 50.0) * (bar_w / 2.0)
+            is_major = ct % 10 == 0
+            tick_h = 16.0 if ct == 0 else (11.0 if is_major else 6.0)
+            if ct == 0:
+                color = QColor("#22C55E") if in_tune else QColor("#64748B")
+            else:
+                color = QColor("#475569")
+            p.setPen(QPen(color, 2.2 if ct == 0 else 1.2))
+            p.drawLine(QPointF(tx, bar_y - tick_h / 2), QPointF(tx, bar_y + tick_h / 2))
+
+        # Flat / Sharp labels
+        lbl_font = QFont("Segoe UI", 9, QFont.Weight.Bold)
+        p.setFont(lbl_font)
+        p.setPen(QColor("#64748B"))
+        p.drawText(QRectF(8, bar_y - 10, 22, 20), Qt.AlignmentFlag.AlignCenter, "b")
+        p.drawText(QRectF(w - 30, bar_y - 10, 22, 20), Qt.AlignmentFlag.AlignCenter, "#")
+
+        # Active pitch indicator pill
+        if self._active:
+            nx = mid_x + (self._cents / 50.0) * (bar_w / 2.0)
+            needle_color = QColor("#22C55E") if in_tune else (QColor("#F59E0B") if abs(self._cents) <= 15 else QColor("#EF4444"))
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(needle_color)
+            p.drawRoundedRect(QRectF(nx - 4, bar_y - 14, 8, 28), 4, 4)
+
+        # Big note readout
+        note_font = QFont("Segoe UI", 42, QFont.Weight.ExtraBold)
+        p.setFont(note_font)
+        p.setPen(QColor("#22C55E") if in_tune else (QColor("#F8FAFC") if self._active else QColor("#475569")))
+        p.drawText(QRectF(0, 68, w, 66), Qt.AlignmentFlag.AlignCenter, self._note)
+
+        # Cents readout
+        cents_font = QFont("Consolas", 11, QFont.Weight.Bold)
+        p.setFont(cents_font)
+        hz_part = f" · {self._freq_hz:.1f} Hz" if self._freq_hz > 0.0 else ""
+        if not self._active:
+            text = "Play a string..."
+            c_col = QColor("#64748B")
+        elif in_tune:
+            text = f"IN TUNE ({self._cents:+d} ct){hz_part}"
+            c_col = QColor("#22C55E")
+        else:
+            text = f"{self._cents:+d} cents{hz_part}"
+            c_col = QColor("#F59E0B") if abs(self._cents) <= 15 else QColor("#EF4444")
+        p.setPen(c_col)
+        p.drawText(QRectF(0, h - 34, w, 24), Qt.AlignmentFlag.AlignCenter, text)
+        p.end()
 
 
 class AddFxDialog(QDialog):
@@ -341,7 +499,7 @@ class AddFxDialog(QDialog):
 
 
 class SavePresetDialog(QDialog):
-    """Modal dialog to save/rename current preset to slot 1..80 (max 20 UTF-8 bytes)."""
+    """Modal dialog to save/rename current preset to slot 1..80 (strictly <= 20 UTF-8 bytes)."""
 
     def __init__(
         self,
@@ -362,7 +520,6 @@ class SavePresetDialog(QDialog):
         self.spn_slot.setValue(max(1, min(max_slots, current_slot)))
 
         self.edt_name = QLineEdit(current_name)
-        self.edt_name.setMaxLength(20)
         self.edt_name.textChanged.connect(self._update_counter)
 
         self.lbl_bytes = QLabel("")
@@ -373,20 +530,25 @@ class SavePresetDialog(QDialog):
         layout.addLayout(form)
         layout.addWidget(self.lbl_bytes)
 
-        buttons = QDialogButtonBox(
+        self._buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel
         )
-        buttons.accepted.connect(self.accept)
-        buttons.rejected.connect(self.reject)
-        layout.addWidget(buttons)
+        self._buttons.accepted.connect(self.accept)
+        self._buttons.rejected.connect(self.reject)
+        layout.addWidget(self._buttons)
 
         self._update_counter()
 
     def _update_counter(self) -> None:
-        nbytes = len(self.edt_name.text().encode("utf-8"))
+        text = self.edt_name.text().strip()
+        nbytes = len(text.encode("utf-8"))
+        valid = 0 < nbytes <= 20
         color = "#F87171" if nbytes > 20 else "#94A3B8"
         self.lbl_bytes.setStyleSheet(f"color: {color}; font-size: 11px;")
         self.lbl_bytes.setText(f"{nbytes} / 20 bytes (UTF-8)")
+        save_btn = self._buttons.button(QDialogButtonBox.StandardButton.Save)
+        if save_btn is not None:
+            save_btn.setEnabled(valid)
 
     def result_values(self) -> tuple[int, str]:
         return self.spn_slot.value(), self.edt_name.text().strip()

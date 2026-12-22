@@ -54,7 +54,10 @@ class Cmd(IntEnum):
     PRESET_CHANGE_PARAMS = 0x3C
 
     # Tools (page, tuner, drum, looper)
+    ENTER_TOOL_PAGE = 0x41
+    ENTER_TOOL_PAGE_ACK = 0x42
     ENTER_PAGE = 0x43
+    ENTER_PAGE_ACK = 0x44
     TUNER_PARAMS = 0x45
     SWITCH_DRUM_STATE = 0x47
     DRUM_STATE_PUSH = 0x49
@@ -143,6 +146,19 @@ def build_frame(payload: bytes | bytearray) -> bytes:
         raise ValueError(f"Payload too large: {length}")
     body = struct.pack("<H", length) + bytes(payload)
     return HEADER + body + mooer_crc16(body)
+
+
+def truncate_utf8_bytes(text: str, max_bytes: int) -> bytes:
+    """Encode `text` as UTF-8 and truncate cleanly on character boundaries to <= `max_bytes`."""
+    encoded = text.encode("utf-8")
+    if len(encoded) <= max_bytes:
+        return encoded
+    return encoded[:max_bytes].decode("utf-8", errors="ignore").encode("utf-8")
+
+
+def _pad_utf8_bytes(text: str, length: int) -> bytes:
+    raw = truncate_utf8_bytes(text.strip(), length)
+    return raw + bytes(length - len(raw))
 
 
 def _decode_padded_text(raw: bytes) -> str:
@@ -260,9 +276,9 @@ def cmd_get_fx_type_state() -> bytes:
     return bytes([Cmd.GET_FX_TYPE_STATE])
 
 
-def cmd_get_common_file_list(file_type: int, start_1based: int = 1, count: int = 15) -> bytes:
-    """CMD 0x65: file_type 1=GIR, 2=GNR, 3=Drum."""
-    return bytes([Cmd.GET_COMMON_FILE_LIST, file_type]) + struct.pack("<HH", start_1based, count)
+def cmd_get_common_file_list(file_type: int, start_1based: int = 1, end_1based: int = 15) -> bytes:
+    """CMD 0x65: file_type 1=GIR, 2=GNR, 3=Drum. Inclusive range [start_1based, end_1based] (verified on F15i V1.2.0)."""
+    return bytes([Cmd.GET_COMMON_FILE_LIST, file_type]) + struct.pack("<HH", start_1based, end_1based)
 
 
 def cmd_get_battery_info() -> bytes:
@@ -297,19 +313,102 @@ def cmd_save_preset(slot_1based: int, name: str) -> bytes:
     """CMD 0x2F: Save active preset into `slot_1based` (1..80) with 20-byte UTF-8 name."""
     if not (1 <= slot_1based <= 80):
         raise ValueError(f"slot_1based must be 1..80, got {slot_1based}")
-    encoded = name.strip().encode("utf-8")[:20]
-    padded = encoded + bytes(20 - len(encoded))
-    return bytes([Cmd.SAVE_PRESET, slot_1based]) + padded
+    return bytes([Cmd.SAVE_PRESET, slot_1based]) + _pad_utf8_bytes(name, 20)
+
+
+def cmd_get_factory_eq() -> bytes:
+    """CMD 0x17: Request factory Global EQ defaults."""
+    return bytes([Cmd.GET_FACTORY_EQ])
+
+
+class ToolPage(IntEnum):
+    EXIT = 0
+    DRUM = 1
+    TUNER = 2
+    LOOPER = 3
 
 
 def cmd_enter_page(page_id: int) -> bytes:
-    """CMD 0x43: Enter tool/mode page on device (e.g. tuner)."""
-    return bytes([Cmd.ENTER_PAGE, page_id & 0xFF])
+    """CMD 0x41: Switch device tool page (0=Exit/Main, 1=Drum, 2=Tuner, 3=Looper/Tools). Verified on F15i V1.2.0."""
+    return bytes([Cmd.ENTER_TOOL_PAGE, page_id & 0xFF])
 
 
-def cmd_switch_drum(state: int) -> bytes:
-    """CMD 0x47: Start/stop drum machine."""
-    return bytes([Cmd.SWITCH_DRUM_STATE, state & 0xFF])
+def cmd_ack_enter_page() -> bytes:
+    """CMD 0x44: ACK for incoming CMD 0x43 page-change notification from hardware."""
+    return bytes([Cmd.ENTER_PAGE_ACK, 0x00])
+
+
+METRONOME_LABELS: tuple[str, ...] = (
+    "METRONOME 1/4",
+    "METRONOME 2/4",
+    "METRONOME 3/4",
+    "METRONOME 4/4",
+    "METRONOME 5/4",
+    "METRONOME 6/4",
+    "METRONOME 7/4",
+    "METRONOME 6/8",
+    "METRONOME 7/8",
+    "METRONOME 9/8",
+)
+
+
+def cmd_switch_drum(state: int, extra: int = 0) -> bytes:
+    """CMD 0x47: Start/stop drum machine (1=play, 0=stop) — 4-byte wire format [0x47, state, u16LE(extra)]."""
+    return bytes([Cmd.SWITCH_DRUM_STATE, state & 0xFF]) + struct.pack("<H", extra & 0xFFFF)
+
+
+def cmd_send_looper_action(action: int) -> bytes:
+    """CMD 0x4D: Control looper (record/play/overdub/stop/clear/undo)."""
+    return bytes([Cmd.SEND_LOOPER_ACTION, action & 0xFF])
+
+
+def cmd_get_looper_file_list(start_1based: int = 1, count: int = 10) -> bytes:
+    """CMD 0x53: Request looper track list."""
+    return bytes([Cmd.GET_LOOPER_FILE_LIST, start_1based & 0xFF, count & 0xFF])
+
+
+def cmd_receive_preset_data(frame_idx: int) -> bytes:
+    """CMD 0xAB: Request preset binary frame (`0` = query total frame count, `1..N` = frame data)."""
+    return bytes([Cmd.RECEIVE_PRESET_DATA]) + struct.pack("<H", frame_idx & 0xFFFF)
+
+
+def cmd_send_preset_data(frame_idx: int, chunk: bytes | bytearray) -> bytes:
+    """CMD 0xAD: Upload preset binary frame `1..N` with uint16 LE length prefix."""
+    data = bytes(chunk)
+    return bytes([Cmd.SEND_PRESET_DATA]) + struct.pack("<HH", frame_idx & 0xFFFF, len(data)) + data
+
+
+MNRS_CHUNK_SIZE = 400
+
+
+def cmd_transfer_file(
+    file_type: int,
+    file_idx: int,
+    total_frames: int,
+    cur_frame: int,
+    data: bytes | bytearray,
+) -> bytes:
+    """CMD 0x61: Upload MNRS GNR/GIR file chunk (cur_frame=0 is filename, 1..total_frames-1 are <=400B chunks)."""
+    raw = bytes(data)
+    if not (1 <= total_frames <= 255):
+        raise ValueError(f"total_frames must be 1..255, got {total_frames}")
+    if not (0 <= cur_frame < total_frames):
+        raise ValueError(f"cur_frame {cur_frame} out of range for total_frames={total_frames}")
+    return (
+        bytes([Cmd.TRANSFER_FILE, file_type & 0xFF])
+        + struct.pack("<HBBH", file_idx & 0xFFFF, total_frames & 0xFF, cur_frame & 0xFF, len(raw))
+        + raw
+    )
+
+
+def cmd_receive_file(file_type: int, file_idx: int, frame_idx: int) -> bytes:
+    """CMD 0x63: Request frame `frame_idx` (0=filename, 1..N-1=data) of GNR/GIR file."""
+    return bytes([Cmd.RECEIVE_FILE, file_type & 0xFF]) + struct.pack("<HB", file_idx & 0xFFFF, frame_idx & 0xFF)
+
+
+def cmd_delete_gnr_gir(file_type: int, file_idx: int) -> bytes:
+    """CMD 0x70: Delete custom GIR (1) or GNR (2) file at `file_idx` (1-based)."""
+    return bytes([Cmd.DELETE_GNR_GIR, file_type & 0xFF]) + struct.pack("<H", file_idx & 0xFFFF)
 
 
 # ---------------------------------------------------------------------------
@@ -552,6 +651,11 @@ class GlobalParams:
     def bluetooth_name(self) -> str:
         return _decode_padded_text(bytes(self.raw[8:28])) if len(self.raw) >= 28 else ""
 
+    @bluetooth_name.setter
+    def bluetooth_name(self, value: str) -> None:
+        if len(self.raw) >= 28:
+            self.raw[8:28] = _pad_utf8_bytes(value, 20)
+
     @property
     def bluetooth_switch(self) -> int:
         return self.raw[28] if len(self.raw) > 28 else 0
@@ -607,8 +711,72 @@ class GlobalParams:
             self.raw[33] = max(0, min(100, int(value)))
 
     @property
+    def drum_vol(self) -> int:
+        """Drum machine volume at byte[39] (0..100). Verified against F15GlobalParams +0x13f."""
+        return self.raw[39] if len(self.raw) > 39 else 0
+
+    @drum_vol.setter
+    def drum_vol(self, value: int) -> None:
+        if len(self.raw) > 39:
+            self.raw[39] = max(0, min(100, int(value)))
+
+    @property
     def drum_bpm(self) -> int:
         return struct.unpack_from("<H", self.raw, 40)[0] if len(self.raw) >= 42 else 0
+
+    @drum_bpm.setter
+    def drum_bpm(self, value: int) -> None:
+        if len(self.raw) >= 42:
+            clamped = max(40, min(260, int(value)))
+            struct.pack_into("<H", self.raw, 40, clamped)
+
+    @property
+    def drum_pattern(self) -> int:
+        """1-based drum/metronome pattern index at byte[42] (1..56=grooves, 57..60=METRONOME01..04, 61..70=1/4..9/8)."""
+        return self.raw[42] if len(self.raw) > 42 else 1
+
+    @drum_pattern.setter
+    def drum_pattern(self, value: int) -> None:
+        if len(self.raw) > 42:
+            self.raw[42] = max(1, min(70, int(value)))
+
+    @property
+    def tuner_ref_hz(self) -> int:
+        """Tuner reference pitch A4 in Hz (430..445 Hz, stored as offset 0..15 at byte[43])."""
+        return 430 + (self.raw[43] if len(self.raw) > 43 else 10)
+
+    @tuner_ref_hz.setter
+    def tuner_ref_hz(self, hz: int) -> None:
+        if len(self.raw) > 43:
+            self.raw[43] = max(0, min(15, int(hz) - 430))
+
+    @property
+    def tuner_mode(self) -> int:
+        """Tuner output mode at byte[44]: 1=Bypass, 2=Mute."""
+        return self.raw[44] if len(self.raw) > 44 else 1
+
+    @tuner_mode.setter
+    def tuner_mode(self, mode: int) -> None:
+        if len(self.raw) > 44:
+            self.raw[44] = 2 if int(mode) == 2 else 1
+
+    @property
+    def drum_sync(self) -> int:
+        return self.raw[45] if len(self.raw) > 45 else 0
+
+    @drum_sync.setter
+    def drum_sync(self, value: int) -> None:
+        if len(self.raw) > 45:
+            self.raw[45] = 1 if value else 0
+
+    @property
+    def looper_vol(self) -> int:
+        return self.raw[46] if len(self.raw) > 46 else 0
+
+    @looper_vol.setter
+    def looper_vol(self, value: int) -> None:
+        if len(self.raw) > 46:
+            self.raw[46] = max(0, min(100, int(value)))
 
     @property
     def master_switch(self) -> int:
@@ -640,3 +808,288 @@ class GlobalParams:
 
 def parse_global_params(data: bytes) -> GlobalParams:
     return GlobalParams(raw=bytearray(data))
+
+
+def parse_factory_eq(data: bytes) -> list[int]:
+    """Parse CMD 0x18 factory EQ (338B DSP biquad table on V1.2.0 -> neutral user Global EQ [0, 0, 0, 0])."""
+    if len(data) == 4:
+        return [max(0, min(100, b)) for b in data]
+    return [0, 0, 0, 0]
+
+
+# ---------------------------------------------------------------------------
+# Phase 3 parsers: Preset transfer (0xAC/0xAE), MNRS transfer (0x62/0x64/0x71),
+# Tuner (0x45), Drum (0x49), Looper (0x4E/0x4F/0x51/0x54), USB transfer (0x9B)
+# ---------------------------------------------------------------------------
+
+@dataclass
+class PresetTransferChunk:
+    """Parsed CMD 0xAC response: either total frame count (data is None) or one frame chunk."""
+
+    frame_idx: int
+    total_frames: int | None = None
+    data: bytes | None = None
+
+
+def parse_preset_data_chunk(data: bytes, requested_idx: int) -> PresetTransferChunk:
+    """Parse CMD 0xAC payload (without CMD byte)."""
+    if requested_idx == 0:
+        if len(data) < 2:
+            raise ValueError(f"Preset total_frames payload too short: {len(data)}B")
+        total = struct.unpack_from("<H", data, 0)[0]
+        return PresetTransferChunk(frame_idx=0, total_frames=total, data=None)
+    if len(data) < 4:
+        raise ValueError(f"Preset frame payload too short: {len(data)}B")
+    rx_idx, data_len = struct.unpack_from("<HH", data, 0)
+    if len(data) < 4 + data_len:
+        raise ValueError(f"Preset frame {rx_idx} truncated: expected {data_len}B, got {len(data) - 4}B")
+    return PresetTransferChunk(frame_idx=rx_idx, data=bytes(data[4 : 4 + data_len]))
+
+
+def parse_send_preset_ack(data: bytes) -> int:
+    """Parse CMD 0xAE payload (without CMD byte) -> acknowledged 1-based frame index."""
+    if len(data) < 2:
+        raise ValueError(f"Preset ACK payload too short: {len(data)}B")
+    return struct.unpack_from("<H", data, 0)[0]
+
+
+@dataclass
+class TransferFileAck:
+    file_type: int | None = None
+    file_idx: int | None = None
+    cur_frame: int | None = None
+    ok: bool = True
+    raw: bytes = b""
+
+
+def parse_transfer_file_ack(data: bytes) -> TransferFileAck:
+    """Parse CMD 0x62 ACK payload (tolerant of short/extended firmware ACK formats)."""
+    if len(data) >= 5:
+        ftype = data[0]
+        fidx = struct.unpack_from("<H", data, 1)[0]
+        cur = data[3]
+        status = data[4]
+        return TransferFileAck(file_type=ftype, file_idx=fidx, cur_frame=cur, ok=(status != 0), raw=bytes(data))
+    if len(data) >= 4:
+        ftype = data[0]
+        fidx = struct.unpack_from("<H", data, 1)[0]
+        cur = data[3]
+        return TransferFileAck(file_type=ftype, file_idx=fidx, cur_frame=cur, ok=True, raw=bytes(data))
+    if len(data) >= 1:
+        return TransferFileAck(ok=(data[0] != 0), raw=bytes(data))
+    return TransferFileAck(ok=True, raw=bytes(data))
+
+
+@dataclass
+class ReceiveFileChunk:
+    file_type: int
+    file_idx: int
+    exists: bool
+    total_frames: int
+    cur_frame: int
+    data: bytes
+
+
+def parse_receive_file_data(data: bytes) -> ReceiveFileChunk:
+    """Parse CMD 0x64 payload (without CMD byte), verified on live MOOER F15i FW V1.2.0.
+
+    Wire layout (8B header + data):
+      [0]    file_type (u8: 1=GIR, 2=GNR)
+      [1..2] file_idx  (u16 LE; on V1.2.0 data frames hi-byte may be 0x01, lo-byte is slot_id)
+      [3]    exists    (u8: 1=present, 0=empty)
+      [4]    total_frames (u8)
+      [5]    cur_frame    (u8: 0=filename, 1..total_frames-1=data chunks)
+      [6..7] data_len     (u16 LE)
+      [8..]  data         (data_len bytes)
+    """
+    if len(data) < 8:
+        raise ValueError(f"CMD 0x64 payload too short: {len(data)}B")
+    ftype = data[0]
+    fidx = struct.unpack_from("<H", data, 1)[0]
+    exists = bool(data[3])
+    total_frames = data[4]
+    cur_frame = data[5]
+    data_len = struct.unpack_from("<H", data, 6)[0]
+    if len(data) < 8 + data_len:
+        raise ValueError(f"CMD 0x64 truncated: expected {data_len}B, got {len(data) - 8}B")
+    return ReceiveFileChunk(
+        file_type=ftype,
+        file_idx=fidx,
+        exists=exists,
+        total_frames=total_frames,
+        cur_frame=cur_frame,
+        data=bytes(data[8 : 8 + data_len]),
+    )
+
+
+def parse_delete_gnr_gir_result(data: bytes) -> bool:
+    """Parse CMD 0x71 delete result."""
+    if not data:
+        return True
+    # Firmware returns [status] or [type, idx_lo, idx_hi, status]
+    return data[-1] != 0
+
+
+NOTE_NAMES = ("C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B")
+
+
+@dataclass
+class TunerReading:
+    """Parsed CMD 0x45 tuner pitch event."""
+
+    note_index: int
+    note_name: str
+    cents: int  # -50 .. +50 (0 = in tune)
+    active: bool = True
+    raw: bytes = b""
+
+
+def parse_tuner_params(data: bytes) -> TunerReading:
+    """Parse CMD 0x45 payload (without CMD byte).
+
+    Protocol spec (BLUETOOTH_PROTOCOL.md §5): 2 elements (note + cents offset).
+    Handles unsigned 0..100 centered at 50 (MOOER standard), signed int8 (-50..+50),
+    and 4-byte `[note_u16, cents_i16]` payloads safely.
+    """
+    if len(data) < 2:
+        return TunerReading(note_index=-1, note_name="--", cents=0, active=False, raw=bytes(data))
+    if len(data) >= 4:
+        note_raw = struct.unpack_from("<H", data, 0)[0]
+        cents_raw = struct.unpack_from("<h", data, 2)[0]
+    else:
+        note_raw = data[0]
+        b1 = data[1]
+        if b1 > 127:
+            cents_raw = b1 - 256
+        elif 0 <= b1 <= 100:
+            # MOOER 0..100 scale centered at 50 (50 = 0 cents)
+            cents_raw = b1 - 50
+        else:
+            cents_raw = 0
+
+    if note_raw == 0xFF or note_raw == 0xFFFF:
+        return TunerReading(note_index=-1, note_name="--", cents=0, active=False, raw=bytes(data))
+    note_name = NOTE_NAMES[note_raw % 12]
+    cents = max(-50, min(50, int(cents_raw)))
+    return TunerReading(note_index=int(note_raw), note_name=note_name, cents=cents, active=True, raw=bytes(data))
+
+
+@dataclass
+class DrumState:
+    playing: bool
+    raw: bytes = b""
+
+
+def parse_drum_state(data: bytes) -> DrumState:
+    """Parse CMD 0x49 drum state push."""
+    playing = bool(data[0]) if data else False
+    return DrumState(playing=playing, raw=bytes(data))
+
+
+@dataclass
+class LooperState:
+    state: int
+    track_idx: int | None = None
+    raw: bytes = b""
+
+    @property
+    def state_label(self) -> str:
+        labels = {
+            0: "Stopped",
+            1: "Recording",
+            2: "Playing",
+            3: "Overdubbing",
+            4: "Paused",
+            5: "Empty",
+        }
+        return labels.get(self.state, f"State #{self.state}")
+
+
+def parse_looper_state(data: bytes) -> LooperState:
+    """Parse CMD 0x4E / 0x4F looper state push."""
+    state = data[0] if len(data) >= 1 else 0
+    track = data[1] if len(data) >= 2 else None
+    return LooperState(state=state, track_idx=track, raw=bytes(data))
+
+
+@dataclass
+class LooperProgress:
+    total_ms: int
+    current_ms: int
+    loading: bool = False
+
+
+def parse_looper_progress(data: bytes) -> LooperProgress:
+    """Parse CMD 0x51 looper progress push: [u32LE totalMs, u32LE curMs, loadingFlag]."""
+    if len(data) < 9:
+        raise ValueError(f"Looper progress payload too short: {len(data)}B")
+    total_ms, cur_ms = struct.unpack_from("<II", data, 0)
+    loading = bool(data[8])
+    return LooperProgress(total_ms=total_ms, current_ms=cur_ms, loading=loading)
+
+
+@dataclass
+class LooperTrackInfo:
+    slot_id: int
+    exists: bool
+    duration_ms: int = 0
+    name: str = ""
+
+
+def parse_looper_file_list(data: bytes) -> list[LooperTrackInfo]:
+    """Parse CMD 0x54 looper file list (verified on live MOOER F15i FW V1.2.0).
+
+    Verified wire layout: [start_1based(1B), end_1based(1B)] followed by (end - start + 1)
+    records of 26 bytes each: [meta(6B: exists/flags/duration), name(20B padded ASCII)].
+    Empty slots carry name "no record".
+    """
+    if len(data) >= 28:
+        start_id, end_id = data[0], data[1]
+        if start_id >= 1 and end_id >= start_id:
+            count = end_id - start_id + 1
+            if len(data) >= 2 + count * 26:
+                tracks: list[LooperTrackInfo] = []
+                for i in range(count):
+                    off = 2 + i * 26
+                    meta = data[off : off + 6]
+                    name = _decode_padded_text(data[off + 6 : off + 26])
+                    dur_ms = struct.unpack_from("<I", meta, 2)[0]
+                    is_empty_name = (not name) or (name.lower() == "no record")
+                    exists = (not is_empty_name) or any(b != 0 for b in meta)
+                    tracks.append(
+                        LooperTrackInfo(
+                            slot_id=start_id + i,
+                            exists=exists,
+                            duration_ms=dur_ms,
+                            name=name or f"Loop #{start_id + i}",
+                        )
+                    )
+                return tracks
+
+    if len(data) >= 59 and len(data) % 59 == 0:
+        entries = parse_common_file_list(data)
+        return [
+            LooperTrackInfo(
+                slot_id=e.slot_id,
+                exists=e.exists,
+                duration_ms=e.file_size,
+                name=e.name or f"Loop #{e.slot_id}",
+            )
+            for e in entries
+        ]
+    return []
+
+
+class UsbTransferMode(IntEnum):
+    ENTER_LOCK = 0
+    EXIT_NO_CHANGE = 1
+    EXIT_RESYNC = 2
+
+
+def parse_usb_transfer_state(data: bytes) -> UsbTransferMode:
+    """Parse CMD 0x9B USB/PC transfer state notification."""
+    code = data[0] if data else 1
+    try:
+        return UsbTransferMode(code)
+    except ValueError:
+        return UsbTransferMode.EXIT_NO_CHANGE
