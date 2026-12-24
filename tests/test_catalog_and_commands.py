@@ -154,3 +154,124 @@ def test_rotary_knob_never_exceeds_spec_max_on_drag_or_set_value() -> None:
     assert knob._max == 100  # Must NEVER expand _max!
     knob.set_value(-40, emit=False)
     assert knob.value == 0
+
+
+def test_original_vs_mooer_display_names_and_descriptions() -> None:
+    # Every OD/DS (22) and AMP (55) built-in must have a unique original prototype name
+    for fx_type in (1, 2):
+        originals = [m.original_name for m in BUILTIN_CATALOG[fx_type]]
+        assert all(originals), f"Missing original_name in category {fx_type}"
+        assert len(originals) == len(set(originals)), f"Duplicate original_name in category {fx_type}"
+        for model in BUILTIN_CATALOG[fx_type]:
+            assert model.display_name(False) == model.name
+            assert model.display_name(True) == model.original_name
+
+    # Spot-check specific OD, AMP, DYNA, MOD, and generic FX models (aligned with docs/mooer_f15i.md)
+    j800 = resolve_fx_model(2, 29)
+    assert j800.display_name(False) == "J800"
+    assert j800.display_name(True) == "Marshall JCM800"
+    assert j800.display_description(False) == "Based on Marshall JCM800 preamp"
+    assert j800.display_description(True) == "MOOER name: J800"
+
+    blacknight_ds = resolve_fx_model(2, 34)
+    assert blacknight_ds.display_name(True) == "ENGL Blackmore DS"
+
+    falcon_od2 = resolve_fx_model(2, 45)
+    assert falcon_od2.display_name(True) == "Tone King Falcon OD2"
+
+    ts808 = resolve_fx_model(1, 3)
+    assert ts808.display_name(False) == "808"
+    assert ts808.display_name(True) == "IBANEZ TS808"
+    assert ts808.display_description(False) == "Based on IBANEZ TS808 overdrive"
+    assert ts808.display_description(True) == "MOOER name: 808"
+
+    yellow_comp = resolve_fx_model(4, 1)
+    assert yellow_comp.display_name(False) == "Yellow Comp"
+    assert yellow_comp.display_name(True) == "Mooer YELLOW COMP"
+
+    phaser = resolve_fx_model(6, 0)
+    assert phaser.display_name(False) == "Phaser"
+    assert phaser.display_name(True) == "MOOER Ninety Orange"
+
+    # Generic models without a separate brand prototype fall back cleanly
+    hall = resolve_fx_model(8, 1)
+    assert hall.display_name(False) == "Hall"
+    assert hall.display_name(True) == "Hall"
+    assert hall.display_description(False) == "Larger space reverb with rich diffusion and longer decay"
+    assert hall.display_description(True) == "Larger space reverb with rich diffusion and longer decay"
+
+    # Custom GNR slot keeps its custom label in both modes
+    gnr = resolve_fx_model(2, 100, gnr_names={1: "My Custom Amp"})
+    assert gnr.display_name(False) == "[GNR #1] My Custom Amp"
+    assert gnr.display_name(True) == "[GNR #1] My Custom Amp"
+
+
+def test_ui_name_mode_toggle_updates_chain_inspector_and_dialog() -> None:
+    import os
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+    from f15i_app.main_window import MainWindow
+    from f15i_app.widgets import AddFxDialog, SignalBlockCard
+    from f15i_core.protocol import FxSlot, PresetData
+
+    app = QApplication.instance() or QApplication(["test"])
+    del app
+
+    # 1. AddFxDialog naming modes (category 1 = OD/DS, index 3 = 808 / IBANEZ TS808)
+    dlg_mooer = AddFxDialog({}, {}, use_original_names=False)
+    assert dlg_mooer.cmb_model.itemText(3) == "808"
+    dlg_mooer.cmb_model.setCurrentIndex(3)
+    assert dlg_mooer.lbl_desc.text() == "Based on IBANEZ TS808 overdrive"
+
+    dlg_orig = AddFxDialog({}, {}, use_original_names=True)
+    assert dlg_orig.cmb_model.itemText(3) == "IBANEZ TS808"
+    dlg_orig.cmb_model.setCurrentIndex(3)
+    assert dlg_orig.lbl_desc.text() == "MOOER name: 808"
+
+    # 2. MainWindow segmented toggle live updates chain cards & inspector
+    win = MainWindow(auto_connect=False, demo_mode=False, use_original_names=False)
+    try:
+        preset = PresetData(
+            preset_id=1,
+            name="Test Rig",
+            slots=[
+                FxSlot(position=1, fx_type=1, byte_len=10, raw_params=[1, 3, 50, 50, 50]),    # 808 / IBANEZ TS808
+                FxSlot(position=2, fx_type=2, byte_len=16, raw_params=[1, 29, 50, 50, 50, 50, 50, 50]),  # J800 / Marshall JCM800
+            ],
+        )
+        win._on_preset_updated(preset)
+
+        def _card_labels() -> list[str]:
+            labels: list[str] = []
+            for i in range(win._chain_row.count()):
+                w = win._chain_row.itemAt(i).widget()
+                if isinstance(w, SignalBlockCard):
+                    labels.append(w._lbl_model.text())
+            return labels
+
+        assert win.use_original_names is False
+        assert _card_labels() == ["808", "J800"]
+        assert win._cmb_insp_model.currentText() == "808"
+        assert "Based on IBANEZ TS808 overdrive" in win._lbl_insp_desc.text()
+
+        # Switch to Original names (persist=False so we don't touch user QSettings in tests)
+        win.set_use_original_names(True, persist=False)
+        assert win.use_original_names is True
+        assert win._btn_names_original.isChecked()
+        assert not win._btn_names_mooer.isChecked()
+        assert _card_labels() == ["IBANEZ TS808", "Marshall JCM800"]
+        assert win._cmb_insp_model.currentText() == "IBANEZ TS808"
+        assert "MOOER name: 808" in win._lbl_insp_desc.text()
+
+        # Select AMP slot (#2) and verify inspector shows Marshall JCM800
+        win._on_slot_selected(2)
+        assert win._cmb_insp_model.currentText() == "Marshall JCM800"
+        assert "MOOER name: J800" in win._lbl_insp_desc.text()
+
+        # Switch back to MOOER names
+        win.set_use_original_names(False, persist=False)
+        assert _card_labels() == ["808", "J800"]
+        assert win._cmb_insp_model.currentText() == "J800"
+        assert "Based on Marshall JCM800 preamp" in win._lbl_insp_desc.text()
+    finally:
+        win.close()

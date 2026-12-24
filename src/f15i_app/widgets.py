@@ -202,6 +202,7 @@ class SignalBlockCard(QFrame):
         color_hex: str,
         enabled: bool,
         selected: bool,
+        tooltip_extra: str = "",
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
@@ -212,11 +213,15 @@ class SignalBlockCard(QFrame):
         self._drop_hover = False
         self._drag_start_pos: QPoint | None = None
 
-        self.setFixedSize(134, 118)
+        self.setFixedSize(148, 122)
         self.setCursor(Qt.CursorShape.OpenHandCursor)
         self.setAcceptDrops(True)
         self.setObjectName("SignalBlockCard")
-        self.setToolTip("Click to edit · Drag onto another block to reorder")
+        tip_lines = [model_name]
+        if tooltip_extra:
+            tip_lines.append(tooltip_extra)
+        tip_lines.append("Click to edit · Drag onto another block to reorder")
+        self.setToolTip("\n".join(tip_lines))
 
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 8)
@@ -246,14 +251,15 @@ class SignalBlockCard(QFrame):
         root.addLayout(top_row)
 
         # Model title
-        lbl_model = QLabel(model_name)
-        lbl_model.setWordWrap(True)
-        lbl_model.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
-        lbl_model.setContentsMargins(9, 0, 9, 0)
-        lbl_model.setStyleSheet(
-            f"color: {'#F8FAFC' if enabled else '#64748B'}; font-size: 12px; font-weight: 600;"
+        self._lbl_model = QLabel(model_name)
+        self._lbl_model.setWordWrap(True)
+        self._lbl_model.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        self._lbl_model.setContentsMargins(9, 0, 9, 0)
+        font_px = 11 if len(model_name) > 20 else 12
+        self._lbl_model.setStyleSheet(
+            f"color: {'#F8FAFC' if enabled else '#64748B'}; font-size: {font_px}px; font-weight: 600;"
         )
-        root.addWidget(lbl_model, 1)
+        root.addWidget(self._lbl_model, 1)
 
         # Bypass toggle button
         btn_row = QHBoxLayout()
@@ -436,12 +442,14 @@ class AddFxDialog(QDialog):
         gnr_names: dict[int, str],
         gir_names: dict[int, str],
         parent: QWidget | None = None,
+        use_original_names: bool = False,
     ) -> None:
         super().__init__(parent)
         self.setWindowTitle("Add Effect Block")
-        self.setMinimumWidth(380)
+        self.setMinimumWidth(420)
         self._gnr_names = gnr_names
         self._gir_names = gir_names
+        self._use_original_names = use_original_names
         self._models: list[FxModelSpec] = []
 
         layout = QVBoxLayout(self)
@@ -482,13 +490,14 @@ class AddFxDialog(QDialog):
         self.cmb_model.clear()
         for m in self._models:
             weight_tag = " [DSP 2x]" if m.dsp_weight > 1 else ""
-            self.cmb_model.addItem(f"{m.name}{weight_tag}", m.mode)
+            label = m.display_name(self._use_original_names)
+            self.cmb_model.addItem(f"{label}{weight_tag}", m.mode)
         self._update_desc()
 
     def _update_desc(self) -> None:
         idx = self.cmb_model.currentIndex()
         if 0 <= idx < len(self._models):
-            self.lbl_desc.setText(self._models[idx].description)
+            self.lbl_desc.setText(self._models[idx].display_description(self._use_original_names))
         else:
             self.lbl_desc.setText("")
 

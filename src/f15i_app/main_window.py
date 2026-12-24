@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import QSettings, Qt, QTimer
 from PySide6.QtWidgets import (
+    QButtonGroup,
     QCheckBox,
     QComboBox,
     QFileDialog,
@@ -133,6 +134,36 @@ QPushButton#DangerBtn:hover {
     background-color: #7F1D1D;
     color: #FFFFFF;
 }
+QPushButton#SegBtnLeft, QPushButton#SegBtnRight {
+    background-color: #1A1F2A;
+    color: #94A3B8;
+    border: 1px solid #303746;
+    padding: 5px 11px;
+    font-size: 12px;
+    font-weight: 600;
+}
+QPushButton#SegBtnLeft {
+    border-top-left-radius: 6px;
+    border-bottom-left-radius: 6px;
+    border-top-right-radius: 0px;
+    border-bottom-right-radius: 0px;
+    border-right: none;
+}
+QPushButton#SegBtnRight {
+    border-top-left-radius: 0px;
+    border-bottom-left-radius: 0px;
+    border-top-right-radius: 6px;
+    border-bottom-right-radius: 6px;
+}
+QPushButton#SegBtnLeft:hover, QPushButton#SegBtnRight:hover {
+    background-color: #242B3A;
+    color: #E2E8F0;
+}
+QPushButton#SegBtnLeft:checked, QPushButton#SegBtnRight:checked {
+    background-color: #2563EB;
+    border-color: #3B82F6;
+    color: #FFFFFF;
+}
 QTabWidget::pane {
     border: none;
     background-color: transparent;
@@ -215,11 +246,28 @@ QStatusBar {
 class MainWindow(QMainWindow):
     """MOOER F15i Desktop Editor main window."""
 
-    def __init__(self, auto_connect: bool = True, demo_mode: bool = False) -> None:
+    _SETTINGS_ORG = "MOOER-F15i-Community"
+    _SETTINGS_APP = "F15i-Desktop-Editor"
+    _SETTINGS_KEY_ORIGINAL_NAMES = "ui/use_original_names"
+
+    def __init__(
+        self,
+        auto_connect: bool = True,
+        demo_mode: bool = False,
+        use_original_names: bool | None = None,
+    ) -> None:
         super().__init__()
         self.setWindowTitle("MOOER F15i Desktop Editor")
         self.resize(1320, 820)
         self.setMinimumSize(1020, 660)
+
+        self._settings = QSettings(self._SETTINGS_ORG, self._SETTINGS_APP)
+        if use_original_names is None:
+            self._use_original_names = bool(
+                self._settings.value(self._SETTINGS_KEY_ORIGINAL_NAMES, False, type=bool)
+            )
+        else:
+            self._use_original_names = bool(use_original_names)
 
         self.bridge = AsyncDeviceBridge(self)
         self._snapshot = DeviceSnapshot()
@@ -429,6 +477,42 @@ class MainWindow(QMainWindow):
         self._lbl_active_preset.setStyleSheet("font-size: 18px; font-weight: 700; color: #F8FAFC;")
         self._lbl_slot_summary = QLabel("0 / 20 slots")
         self._lbl_slot_summary.setStyleSheet("font-size: 12px; color: #94A3B8;")
+
+        # Naming mode segmented toggle: MOOER names vs Original prototype names
+        name_toggle_tip = (
+            "Switch amp & pedal labels between MOOER names (e.g. J800, 808) "
+            "and Original prototype names (e.g. Marshall JCM800, Ibanez TS808)"
+        )
+        lbl_names = QLabel("Names:")
+        lbl_names.setStyleSheet("font-size: 12px; color: #94A3B8; font-weight: 600;")
+        lbl_names.setToolTip(name_toggle_tip)
+
+        self._btn_names_mooer = QPushButton("MOOER")
+        self._btn_names_mooer.setObjectName("SegBtnLeft")
+        self._btn_names_mooer.setCheckable(True)
+        self._btn_names_mooer.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._btn_names_mooer.setToolTip(name_toggle_tip)
+
+        self._btn_names_original = QPushButton("Original")
+        self._btn_names_original.setObjectName("SegBtnRight")
+        self._btn_names_original.setCheckable(True)
+        self._btn_names_original.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._btn_names_original.setToolTip(name_toggle_tip)
+
+        self._name_mode_group = QButtonGroup(self)
+        self._name_mode_group.setExclusive(True)
+        self._name_mode_group.addButton(self._btn_names_mooer, 0)
+        self._name_mode_group.addButton(self._btn_names_original, 1)
+        self._btn_names_original.setChecked(self._use_original_names)
+        self._btn_names_mooer.setChecked(not self._use_original_names)
+        self._name_mode_group.idToggled.connect(self._on_name_mode_toggled)
+
+        seg_box = QHBoxLayout()
+        seg_box.setContentsMargins(0, 0, 0, 0)
+        seg_box.setSpacing(0)
+        seg_box.addWidget(self._btn_names_mooer)
+        seg_box.addWidget(self._btn_names_original)
+
         self._btn_add_fx = QPushButton("+ Add Effect")
         self._btn_add_fx.setObjectName("PrimaryBtn")
         self._btn_add_fx.clicked.connect(self._on_add_fx_clicked)
@@ -437,13 +521,17 @@ class MainWindow(QMainWindow):
         top.addSpacing(10)
         top.addWidget(self._lbl_slot_summary)
         top.addStretch()
+        top.addWidget(lbl_names)
+        top.addSpacing(4)
+        top.addLayout(seg_box)
+        top.addSpacing(10)
         top.addWidget(self._btn_add_fx)
         chain_lay.addLayout(top)
 
         # Horizontal scrollable signal chain strip
         self._chain_scroll = QScrollArea()
         self._chain_scroll.setWidgetResizable(True)
-        self._chain_scroll.setFixedHeight(148)
+        self._chain_scroll.setFixedHeight(152)
         self._chain_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self._chain_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
 
@@ -473,7 +561,7 @@ class MainWindow(QMainWindow):
         )
 
         self._cmb_insp_model = QComboBox()
-        self._cmb_insp_model.setMinimumWidth(240)
+        self._cmb_insp_model.setMinimumWidth(280)
         self._cmb_insp_model.currentIndexChanged.connect(self._on_model_changed)
 
         self._btn_insp_bypass = QPushButton("OFF")
@@ -843,10 +931,11 @@ class MainWindow(QMainWindow):
             card = SignalBlockCard(
                 pos_1based=slot.position,
                 category_name=cat.short_name,
-                model_name=model.name,
+                model_name=model.display_name(self._use_original_names),
                 color_hex=cat.color_hex,
                 enabled=slot.enabled,
                 selected=(slot.position == self._selected_slot_pos),
+                tooltip_extra=model.display_description(self._use_original_names),
             )
             card.clicked.connect(self._on_slot_selected)
             card.toggled.connect(self.bridge.set_fx_enabled)
@@ -929,11 +1018,11 @@ class MainWindow(QMainWindow):
         self._cmb_insp_model.clear()
         selected_idx = -1
         for i, m in enumerate(models):
-            self._cmb_insp_model.addItem(m.name, m.mode)
+            self._cmb_insp_model.addItem(m.display_name(self._use_original_names), m.mode)
             if m.mode == slot.mode:
                 selected_idx = i
         if selected_idx == -1:
-            self._cmb_insp_model.addItem(model.name, slot.mode)
+            self._cmb_insp_model.addItem(model.display_name(self._use_original_names), slot.mode)
             selected_idx = self._cmb_insp_model.count() - 1
         self._cmb_insp_model.setCurrentIndex(selected_idx)
         self._cmb_insp_model.setEnabled(self._cmb_insp_model.count() > 1 and self.bridge.device.is_connected)
@@ -961,7 +1050,8 @@ class MainWindow(QMainWindow):
         self._btn_delete_fx.setEnabled(self.bridge.device.is_connected)
 
         weight_note = " · DSP 2x" if model.dsp_weight > 1 else ""
-        self._lbl_insp_desc.setText(f"{model.description}  (wire mode={slot.mode}{weight_note})")
+        desc_text = model.display_description(self._use_original_names)
+        self._lbl_insp_desc.setText(f"{desc_text}  (wire mode={slot.mode}{weight_note})")
 
         # Build RotaryKnob controls
         knobs = slot.knob_values
@@ -981,6 +1071,32 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------
     # Inspector & Chain Actions
     # ------------------------------------------------------------------
+
+    @property
+    def use_original_names(self) -> bool:
+        return self._use_original_names
+
+    def set_use_original_names(self, use_original: bool, persist: bool = True) -> None:
+        flag = bool(use_original)
+        if flag == self._use_original_names:
+            return
+        self._use_original_names = flag
+        self._name_mode_group.blockSignals(True)
+        self._btn_names_original.setChecked(flag)
+        self._btn_names_mooer.setChecked(not flag)
+        self._name_mode_group.blockSignals(False)
+        if persist:
+            self._settings.setValue(self._SETTINGS_KEY_ORIGINAL_NAMES, flag)
+        if self._snapshot.active_preset is not None:
+            active_slots = [s for s in self._snapshot.active_preset.slots if s.fx_type != 0]
+            self._render_signal_chain(active_slots)
+            self._render_inspector(active_slots)
+        mode_label = "Original prototype names" if flag else "MOOER names"
+        self.statusBar().showMessage(f"Effect naming mode: {mode_label}", 3000)
+
+    def _on_name_mode_toggled(self, btn_id: int, checked: bool) -> None:
+        if checked:
+            self.set_use_original_names(btn_id == 1)
 
     def _on_insp_bypass_clicked(self) -> None:
         slot = self._current_selected_slot()
@@ -1002,7 +1118,12 @@ class MainWindow(QMainWindow):
         if len(active_slots) >= 20:
             QMessageBox.information(self, "Signal Chain Full", "All 20 slots are currently occupied.")
             return
-        dlg = AddFxDialog(self._snapshot.gnr_slots, self._snapshot.gir_slots, self)
+        dlg = AddFxDialog(
+            self._snapshot.gnr_slots,
+            self._snapshot.gir_slots,
+            self,
+            use_original_names=self._use_original_names,
+        )
         if dlg.exec():
             fx_type, mode = dlg.selected_fx()
             next_pos = len(active_slots) + 1

@@ -38,6 +38,19 @@ class FxModelSpec:
     description: str
     params: tuple[ParamSpec, ...]
     dsp_weight: int = 1
+    original_name: str = ""
+
+    def display_name(self, use_original: bool = False) -> str:
+        """Return either the MOOER name or the original prototype name."""
+        if use_original and self.original_name:
+            return self.original_name
+        return self.name
+
+    def display_description(self, use_original: bool = False) -> str:
+        """Return contextual description matching the active naming mode."""
+        if use_original and self.original_name and self.original_name != self.name:
+            return f"MOOER name: {self.name}"
+        return self.description
 
 
 @dataclass(frozen=True)
@@ -179,111 +192,126 @@ _P_EQ_CUSTOM: tuple[ParamSpec, ...] = (
 
 def _build_catalog() -> dict[int, list[FxModelSpec]]:
     # 1. OD / DS (22 models, 0-based wire modes 0..21)
+    # Aligned with docs/mooer_f15i.md: (mooer_name, original_name, manual_desc)
     od_rows = [
-        ("Pure Boost", "Based on MOOER Pure Boost"),
-        ("Flex Boost", "Based on MOOER Flex Boost"),
-        ("Tube DR", "Based on B.K. Butler Tubedrive"),
-        ("808", "Based on IBANEZ TS808"),
-        ("Gold Clon", "Based on Klon Centaur Gold"),
-        ("D-Drive", "Based on Barber Direct Drive"),
-        ("Jimmy OD", "Based on Paul Cochrane Timmy OD"),
-        ("Full DR", "Based on Fulltone Fulldrive 2"),
-        ("Beebee Pre", "Based on Xotic BB Preamp"),
-        ("Beebee+", "Based on Xotic BB Plus"),
-        ("Black Rat", "Based on ProCo Rat"),
-        ("Grey Faze", "Based on MOOER Grey Faze"),
-        ("Muffy", "Based on EHX Big Muff"),
-        ("Full DS", "Based on Fulltone GT-500"),
-        ("Shred", "Based on Marshall Shred Master"),
-        ("Riet", "Based on Suhr Riot"),
-        ("MTL Zone", "Based on BOSS Metal Zone"),
-        ("MTL Master", "Based on Digitech Metal Master"),
-        ("Obsessive Dist", "Based on Fulltone OCD"),
-        ("ODR 1", "Based on NOBELS ODR-1 Drive"),
-        ("BE OD", "Based on FRIEDMAN BE-OD Distortion"),
-        ("Solo", "Based on MOOER Solo"),
+        ("Pure Boost", "MOOER Pure Boost", "Based on MOOER Pure Boost"),
+        ("Flex Boost", "MOOER Flex Boost", "Based on MOOER Flex Boost"),
+        ("Tube DR", "B.K. Butler Tube drive", "Based on B.K. Butler Tube drive"),
+        ("808", "IBANEZ TS808", "Based on IBANEZ TS808 overdrive"),
+        ("Gold Clon", "Klon Centaur Gold", "Based on Klon Centaur Gold overdrive"),
+        ("D-Drive", "Barber Direct Drive", "Based on Barber Direct Drive overdrive"),
+        ("Jimmy OD", "Paul Cochrane Timmy OD", "Based on Paul Cochrane Timmy OD overdrive"),
+        ("Full DR", "Fulltone Fulldrive 2", "Based on Fulltone Fulldrive 2 overdrive"),
+        ("Beebee Pre", "Xotic BB Preamp", "Based on Xotic BB Preamp overdrive"),
+        ("Beebee+", "Xotic BB Plus", "Based on Xotic BB Plus overdrive"),
+        ("Black Rat", "ProCo Rat", "Based on ProCo Rat distortion"),
+        ("Grey Faze", "MOOER Grey Faze", "Based on MOOER Grey Faze fuzz"),
+        ("Muffy", "EHX Big Muff", "Based on EHX Big Muff fuzz"),
+        ("Full DS", "Fulltone GT-500", "Based on Fulltone GT-500 distortion"),
+        ("Shred", "Marshall Shred Master", "Based on Marshall Shred Master distortion"),
+        ("Riet", "Suhr Riot", "Based on Suhr Riot distortion"),
+        ("MTL Zone", "BOSS Metal Zone", "Based on BOSS Metal Zone distortion"),
+        ("MTL Master", "Digitech Metal Master", "Based on Digitech Metal Master distortion"),
+        ("Obsessive Dist", "Fulltone OCD", "Based on Fulltone OCD distortion"),
+        ("ODR 1", "NOBELS ODR-1", "Based on NOBELS ODR-1 overdrive"),
+        ("BE OD", "FRIEDMAN BE-OD", "Based on FRIEDMAN BE-OD distortion"),
+        ("Solo", "MOOER Solo", "Based on MOOER Solo distortion"),
     ]
-    od_models = [FxModelSpec(1, idx, name, desc, _P_OD) for idx, (name, desc) in enumerate(od_rows)]
+    od_models = [
+        FxModelSpec(1, idx, name, desc, _P_OD, original_name=orig)
+        for idx, (name, orig, desc) in enumerate(od_rows)
+    ]
 
     # 2. AMP (55 built-in models, 0-based wire modes 0..54)
+    # Aligned with docs/mooer_f15i.md PREAMP table: (mooer_name, original_name, manual_desc)
     amp_rows = [
-        ("65 US DLX", "Based on Fender 65 Deluxe Reverb"),
-        ("65 US TW", "Based on Fender 65 Twin Reverb"),
-        ("59 US Bass", "Based on Fender 59 Bassman"),
-        ("US Sonic", "Based on Fender Super Sonic"),
-        ("US Blues CL", "Based on Fender Blues Deluxe Clean"),
-        ("US Blues OD", "Based on Fender Blues Deluxe Overdrive"),
-        ("E650 CL", "Based on ENGL E650 Clean"),
-        ("Powerbell CL", "Based on ENGL Powerball E645 Clean"),
-        ("Blacknight CL", "Based on ENGL Blackmore Signature Clean"),
-        ("Mark III CL", "Based on MESA Boogie MARK III Clean"),
-        ("Mark V CL", "Based on MESA Boogie MARK V Clean"),
-        ("Tri Rec CL", "Based on MESA Boogie Triple Rectifier Clean"),
-        ("Rockvrb CL", "Based on Orange Rockerverb Clean"),
-        ("Dr Zee 18 JR", "Based on DR.Z Maz18 Jr"),
-        ("Dr Zee Reck", "Based on DR.Z Z-Wreck"),
-        ("Jet 100H CL", "Based on Jet City JCA100H Clean"),
-        ("Jazz 120", "Based on Roland JC-120"),
-        ("UK 30 CL", "Based on VOX AC30 Clean"),
-        ("UK 30 OD", "Based on VOX AC30 Overdrive"),
-        ("HWT 103", "Based on Hiwatt DR-103"),
-        ("PV 5050 CL", "Based on Peavey 5150 Clean"),
-        ("Regal Tone CL", "Based on Tone King Falcon Rhythm"),
-        ("Regal Tone OD1", "Based on Tone King Falcon Tweed"),
-        ("Carol CL", "Based on Two Rock Coral Clean"),
-        ("Cardeff", "Based on Two Rock Cardiff"),
-        ("EV 5050 CL", "Based on EVH 5150 Clean"),
-        ("HT Club CL", "Based on Blackstar HT Stage 100 Clean"),
-        ("Hugen CL", "Based on Diezel Hagen Clean"),
-        ("Koche OD", "Based on Koch Powertone Overdrive"),
-        ("J800", "Based on Marshall JCM800"),
-        ("J900", "Based on Marshall JCM900"),
-        ("PLX 100", "Based on Marshall Plexi 100"),
-        ("E650 DS", "Based on ENGL E650 Distortion"),
-        ("Powerbell DS", "Based on ENGL Powerball E645 Distortion"),
-        ("Blacknight DS", "Based on ENGL Blackmore Signature Distortion"),
-        ("Mark III DS", "Based on MESA Boogie MARK III Distortion"),
-        ("Mark V DS", "Based on MESA Boogie MARK V Distortion"),
-        ("Tri Rec DS", "Based on MESA Boogie Triple Rectifier Distortion"),
-        ("Rockvrb DS", "Based on Orange Rockerverb Distortion"),
-        ("Citrus 30", "Based on Orange AD30"),
-        ("Citrus 50", "Based on Orange OR50"),
-        ("Slow 100 CR", "Based on Soldano SLO-100 Crunch"),
-        ("Slow 100 DS", "Based on Soldano SLO-100 Distortion"),
-        ("Jet 100H OD", "Based on Jet City JCA100H Overdrive"),
-        ("PV 5050 DS", "Based on Peavey 5150 Distortion"),
-        ("Regal Tone OD2", "Based on Tone King Falcon Lead"),
-        ("Carol OD", "Based on Two Rock Coral Overdrive"),
-        ("EV 5050 DS", "Based on EVH 5150 Distortion"),
-        ("HT Club DS", "Based on Blackstar HT Stage 100 Distortion"),
-        ("Hugen OD", "Based on Diezel Hagen Overdrive"),
-        ("Hugen DS", "Based on Diezel Hagen Distortion"),
-        ("Koche DS", "Based on Koch Powertone Distortion"),
-        ("Mvrkbass 500", "Based on Markbass R500 (Bass)"),
-        ("Ampog SVT 4", "Based on Ampeg SVT 4 Pro (Bass)"),
-        ("Akuila 750 CL", "Based on Aguilar DB750 Low Gain (Bass)"),
+        ("65 US DLX", "Fender 65 Deluxe Reverb", "Based on Fender 65 Deluxe Reverb preamp"),
+        ("65 US TW", "Fender 65 Twin Reverb", "Based on Fender 65 Twin Reverb preamp"),
+        ("59 US Bass", "Fender 59 Bassman", "Based on Fender 59 Bassman preamp"),
+        ("US Sonic", "Fender Super Sonic", "Based on Fender Super Sonic preamp"),
+        ("US Blues CL", "Fender Blues Deluxe CL", "Based on Fender Blues Deluxe preamp (CL)"),
+        ("US Blues OD", "Fender Blues Deluxe OD", "Based on Fender Blues Deluxe preamp (OD)"),
+        ("E650 CL", "ENGL E650 CL", "Based on ENGL E650 preamp (CL)"),
+        ("Powerbell CL", "ENGL Powerball E645 CL", "Based on ENGL Powerball E645 preamp (CL)"),
+        ("Blacknight CL", "ENGL Blackmore CL", "Based on ENGL Blackmore preamp (CL)"),
+        ("Mark III CL", "MESA Boogie MARK III CL", "Based on MESA Boogie MARK III preamp (CL)"),
+        ("Mark V CL", "MESA Boogie MARK V CL", "Based on MESA Boogie MARK V preamp (CL)"),
+        ("Tri Rec CL", "MESA Boogie Triple Rectifier CL", "Based on MESA Boogie Triple Rectifier preamp (CL)"),
+        ("Rockvrb CL", "Orange Rockerverb CL", "Based on Orange Rockerverb preamp (CL)"),
+        ("Dr Zee 18 JR", "DR.Z Maz18 Jr", "Based on DR.Z Maz18 Jr preamp"),
+        ("Dr Zee Reck", "DR.Z Z-Wreck", "Based on DR.Z Z-Wreck preamp"),
+        ("Jet 100H CL", "Jet City JCA100H CL", "Based on Jet City JCA100H preamp (CL)"),
+        ("Jazz 120", "Roland JC-120", "Based on Roland JC-120 preamp"),
+        ("UK 30 CL", "VOX AC30 CL", "Based on VOX AC30 preamp (CL)"),
+        ("UK 30 OD", "VOX AC30 OD", "Based on VOX AC30 preamp (OD)"),
+        ("HWT 103", "Hiwatt DR-103", "Based on Hiwatt DR-103 preamp"),
+        ("PV 5050 CL", "Peavey 5150 CL", "Based on Peavey 5150 preamp (CL)"),
+        ("Regal Tone CL", "Tone King Falcon CL", "Based on Tone King Falcon preamp (CL)"),
+        ("Regal Tone OD1", "Tone King Falcon OD1", "Based on Tone King Falcon preamp (OD1)"),
+        ("Carol CL", "Two Rock Coral CL", "Based on Two Rock Coral preamp (CL)"),
+        ("Cardeff", "Two Rock Cardiff", "Based on Two Rock Cardiff preamp"),
+        ("EV 5050 CL", "EVH 5150 CL", "Based on EVH 5150 preamp (CL)"),
+        ("HT Club CL", "Blackstar HT Stage 100 CL", "Based on Blackstar HT Stage 100 preamp (CL)"),
+        ("Hugen CL", "Diezel Hagen CL", "Based on Diezel Hagen preamp (CL)"),
+        ("Koche OD", "Koch Powertone OD", "Based on Koch Powertone preamp (OD)"),
+        ("J800", "Marshall JCM800", "Based on Marshall JCM800 preamp"),
+        ("J900", "Marshall JCM900", "Based on Marshall JCM900 preamp"),
+        ("PLX 100", "Marshall Plexi 100", "Based on Marshall Plexi 100 preamp"),
+        ("E650 DS", "ENGL E650 DS", "Based on ENGL E650 preamp (DS)"),
+        ("Powerbell DS", "ENGL Powerball E645 DS", "Based on ENGL Powerball E645 preamp (DS)"),
+        ("Blacknight DS", "ENGL Blackmore DS", "Based on ENGL Blackmore preamp (DS)"),
+        ("Mark III DS", "MESA Boogie MARK III DS", "Based on MESA Boogie MARK III preamp (DS)"),
+        ("Mark V DS", "MESA Boogie MARK V DS", "Based on MESA Boogie MARK V preamp (DS)"),
+        ("Tri Rec DS", "MESA Boogie Triple Rectifier DS", "Based on MESA Boogie Triple Rectifier preamp (DS)"),
+        ("Rockvrb DS", "Orange Rockerverb DS", "Based on Orange Rockerverb preamp (DS)"),
+        ("Citrus 30", "Orange AD30", "Based on Orange AD30 preamp"),
+        ("Citrus 50", "Orange OR50", "Based on Orange OR50 preamp"),
+        ("Slow 100 CR", "Soldano SLO-100 CR", "Based on Soldano SLO-100 preamp (CR)"),
+        ("Slow 100 DS", "Soldano SLO-100 DS", "Based on Soldano SLO-100 preamp (DS)"),
+        ("Jet 100H OD", "Jet City JCA100H OD", "Based on Jet City JCA100H preamp (OD)"),
+        ("PV 5050 DS", "Peavey 5150 DS", "Based on Peavey 5150 preamp (DS)"),
+        ("Regal Tone OD2", "Tone King Falcon OD2", "Based on Tone King Falcon preamp (OD2)"),
+        ("Carol OD", "Two Rock Coral OD", "Based on Two Rock Coral preamp (OD)"),
+        ("EV 5050 DS", "EVH 5150 DS", "Based on EVH 5150 preamp (DS)"),
+        ("HT Club DS", "Blackstar HT Stage 100 DS", "Based on Blackstar HT Stage 100 preamp (DS)"),
+        ("Hugen OD", "Diezel Hagen OD", "Based on Diezel Hagen preamp (OD)"),
+        ("Hugen DS", "Diezel Hagen DS", "Based on Diezel Hagen preamp (DS)"),
+        ("Koche DS", "Koch Powertone DS", "Based on Koch Powertone preamp (DS)"),
+        ("Mvrkbass 500", "Markbass R500", "Based on Markbass R500 preamp"),
+        ("Ampog SVT 4", "Ampeg SVT 4 Pro", "Based on Ampeg SVT 4 Pro preamp"),
+        ("Akuila 750 CL", "Aguilar DB750 CL", "Based on Aguilar DB750 preamp (CL)"),
     ]
-    amp_models = [FxModelSpec(2, idx, name, desc, _P_AMP) for idx, (name, desc) in enumerate(amp_rows)]
+    amp_models = [
+        FxModelSpec(2, idx, name, desc, _P_AMP, original_name=orig)
+        for idx, (name, orig, desc) in enumerate(amp_rows)
+    ]
 
     # 3. CAB / IR (dynamic GIR slots loaded from device; built-in list is empty)
     cab_models: list[FxModelSpec] = []
 
     # 4. DYNA (4 models, 0-based wire modes 0..3)
     dyna_models = [
-        FxModelSpec(4, 0, "Red Comp", "2-knob vintage compressor", (ParamSpec("Sensitivity"), ParamSpec("Level"))),
+        FxModelSpec(
+            4,
+            0,
+            "Red Comp",
+            "Dual-Parameter Adjustable Compressor",
+            (ParamSpec("Sensitivity"), ParamSpec("Level")),
+        ),
         FxModelSpec(
             4,
             1,
             "Yellow Comp",
-            "4-knob optical compressor",
+            "Mooer YELLOW COMP compressor (4 adjustable parameters)",
             (ParamSpec("Attack"), ParamSpec("Ratio"), ParamSpec("Threshold"), ParamSpec("Level")),
+            original_name="Mooer YELLOW COMP",
         ),
-        FxModelSpec(4, 2, "Noise Killer", "Hard noise gate", (ParamSpec("Threshold"), ParamSpec("Level"))),
+        FxModelSpec(4, 2, "Noise Killer", "Noise gate", (ParamSpec("Threshold"), ParamSpec("Level"))),
         FxModelSpec(
             4,
             3,
             "Intel Reducer",
-            "Intelligent noise reducer",
+            "Intelligent noise gate (separates signal from white noise; recommended before distortion/amp sim)",
             (ParamSpec("Threshold"), ParamSpec("Depth"), ParamSpec("Level")),
         ),
     ]
@@ -294,21 +322,21 @@ def _build_catalog() -> dict[int, list[FxModelSpec]]:
             5,
             0,
             "Touch Wah",
-            "Dynamic envelope auto-wah",
+            "Dynamic response auto wah with an envelope filter",
             (ParamSpec("Attack"), ParamSpec("Peak"), ParamSpec("Sensitivity"), ParamSpec("Level")),
         ),
         FxModelSpec(
             5,
             1,
             "Auto Wah",
-            "LFO modulated auto-wah",
+            "Analog wah with an automatic frequency sweep function",
             (ParamSpec("Rate"), ParamSpec("Peak"), ParamSpec("Range"), ParamSpec("Level")),
         ),
         FxModelSpec(
             5,
             2,
             "Q-Filter",
-            "Static notch/wah resonant filter",
+            "Modulated filter effect",
             (ParamSpec("Rate"), ParamSpec("Q"), ParamSpec("Mix")),
         ),
     ]
@@ -319,45 +347,57 @@ def _build_catalog() -> dict[int, list[FxModelSpec]]:
     _p_rmf = (ParamSpec("Rate"), ParamSpec("Mix"), ParamSpec("Feedback"))
     _p_chorus = (ParamSpec("Rate"), ParamSpec("Mix"), ParamSpec("Tone"), ParamSpec("Depth"))
     mod_models = [
-        FxModelSpec(6, 0, "Phaser", "Based on MOOER Ninety Orange", _p_rld),
-        FxModelSpec(6, 1, "Step Phaser", "Stepped square-wave phaser", _p_rld),
-        FxModelSpec(6, 2, "Flanger", "Based on MOOER E-Lady", _p_rmf),
-        FxModelSpec(6, 3, "Jet Flanger", "Based on MOOER Jet Flanger", _p_rmf),
-        FxModelSpec(6, 4, "Tremolo", "Based on MOOER Trelicopter", _p_rmt),
-        FxModelSpec(6, 5, "Stutter", "Rhythmic gate chop effect", _p_rmt),
-        FxModelSpec(6, 6, "Vibrato", "Classic pitch modulation vibrato", _p_rmt),
-        FxModelSpec(6, 7, "Rotary", "Rotary Leslie speaker simulator", _p_rmt),
-        FxModelSpec(6, 8, "Ring", "Ring modulator", _p_rmt),
+        FxModelSpec(6, 0, "Phaser", "Based on MOOER Ninety Orange", _p_rld, original_name="MOOER Ninety Orange"),
+        FxModelSpec(6, 1, "Step Phaser", "Square Wave Phaser Effect", _p_rld),
+        FxModelSpec(6, 2, "Flanger", "Based on MOOER E-Lady", _p_rmf, original_name="MOOER E-Lady"),
+        FxModelSpec(6, 3, "Jet Flanger", "Based on MOOER Jet Flanger", _p_rmf, original_name="MOOER Jet Flanger"),
+        FxModelSpec(6, 4, "Tremolo", "Based on MOOER Trelicopter", _p_rmt, original_name="MOOER Trelicopter"),
+        FxModelSpec(6, 5, "Stutter", "Square wave modulation for volume tremolo effects", _p_rmt),
+        FxModelSpec(6, 6, "Vibrato", "Standard pitch modulation tremolo effect", _p_rmt),
+        FxModelSpec(6, 7, "Rotary", "Classic rotary speaker sound simulation", _p_rmt),
+        FxModelSpec(6, 8, "Ring", "Modulation effect combining signals for metallic, bell-like tones", _p_rmt),
         FxModelSpec(
             6,
             9,
             "Poly Shift",
-            "Polyphonic pitch shifter",
+            "Transposition effect supporting multiple notes simultaneously",
             (ParamSpec("Mix"), ParamSpec("Tone"), ParamSpec("Pitch", 0, 240, "", _fmt_pitch_semi)),
         ),
-        FxModelSpec(6, 10, "Ana Chorus", "Analog BBD chorus", _p_chorus, dsp_weight=2),
-        FxModelSpec(6, 11, "Tri Chorus", "Multi-voice tri-chorus", _p_chorus, dsp_weight=2),
-        FxModelSpec(6, 12, "Lofi", "Sample-rate & bit crusher", (ParamSpec("Sample"), ParamSpec("Mix"), ParamSpec("Bit"))),
-        FxModelSpec(6, 13, "Slow Gear", "Automatic volume swell", (ParamSpec("Rise"), ParamSpec("Level"))),
+        FxModelSpec(6, 10, "Ana Chorus", "Classic, rich analog chorus sound", _p_chorus, dsp_weight=2),
+        FxModelSpec(6, 11, "Tri Chorus", "Three-layer chorus effect for a fuller sound", _p_chorus, dsp_weight=2),
+        FxModelSpec(
+            6,
+            12,
+            "Lofi",
+            "Lowered sample rate lo-fi tone",
+            (ParamSpec("Sample"), ParamSpec("Mix"), ParamSpec("Bit")),
+        ),
+        FxModelSpec(
+            6,
+            13,
+            "Slow Gear",
+            "Weakens or removes the initial transient sound",
+            (ParamSpec("Rise"), ParamSpec("Level")),
+        ),
         FxModelSpec(
             6,
             14,
             "Panner",
-            "Stereo auto-panner",
+            "Stereo effect moving sound across left and right channels",
             (ParamSpec("Rate"), ParamSpec("Tone"), ParamSpec("Depth"), ParamSpec("Duty")),
         ),
         FxModelSpec(
             6,
             15,
             "Detune",
-            "Micro-pitch detune doubler",
+            "Original pitch with slight pitch variations",
             (ParamSpec("Pitch", 0, 200, "", _fmt_detune_cent), ParamSpec("Tone"), ParamSpec("Mix")),
         ),
         FxModelSpec(
             6,
             16,
             "Octave",
-            "Dual +/-1 octave generator",
+            "Adds an octave above or below the dry signal",
             (
                 ParamSpec("Sub"),
                 ParamSpec("Sub Tone"),
@@ -370,20 +410,20 @@ def _build_catalog() -> dict[int, list[FxModelSpec]]:
 
     # 7. DELAY (12 models, 0-based wire modes 0..11)
     delay_models = [
-        FxModelSpec(7, 0, "Digital", "80s crisp digital delay", _P_DELAY_STD),
-        FxModelSpec(7, 1, "Analog", "Warm BBD analog delay", _P_DELAY_STD),
-        FxModelSpec(7, 2, "Real Echo", "Natural acoustic echo", _P_DELAY_STD),
-        FxModelSpec(7, 3, "Tape", "70s vintage tape echo", _P_DELAY_STD),
-        FxModelSpec(7, 4, "Mod", "Modulated digital delay", _P_DELAY_STD),
-        FxModelSpec(7, 5, "Reverse", "Reverse playback delay", _P_DELAY_STD),
-        FxModelSpec(7, 6, "PingPong", "Stereo ping-pong delay", _P_DELAY_STD),
-        FxModelSpec(7, 7, "Crystal", "Shimmer octave pitch delay", _P_DELAY_PITCH, dsp_weight=2),
-        FxModelSpec(7, 8, "Rainbow", "Special pitch-shifted delay", _P_DELAY_PITCH, dsp_weight=2),
+        FxModelSpec(7, 0, "Digital", "Basic digital delay with clear repetitions", _P_DELAY_STD),
+        FxModelSpec(7, 1, "Analog", "Digital recreation of warm, smooth analog circuit delay", _P_DELAY_STD),
+        FxModelSpec(7, 2, "Real Echo", "Echo sound of a real space", _P_DELAY_STD),
+        FxModelSpec(7, 3, "Tape", "Classic tape delay simulation", _P_DELAY_STD),
+        FxModelSpec(7, 4, "Mod", "Delay with added modulation effects", _P_DELAY_STD),
+        FxModelSpec(7, 5, "Reverse", "Reverse playback delay effect", _P_DELAY_STD),
+        FxModelSpec(7, 6, "PingPong", "Spatial left-right ping pong delay", _P_DELAY_STD),
+        FxModelSpec(7, 7, "Crystal", "Delay feedback raised by five octaves", _P_DELAY_PITCH, dsp_weight=2),
+        FxModelSpec(7, 8, "Rainbow", "Raises each feedback delay by a set interval", _P_DELAY_PITCH, dsp_weight=2),
         FxModelSpec(
             7,
             9,
             "Vintage Delay",
-            "Lo-bit vintage digital delay",
+            "Lo-fi delay restoring a vintage tone",
             (
                 ParamSpec("Level"),
                 ParamSpec("Feedback"),
@@ -396,7 +436,7 @@ def _build_catalog() -> dict[int, list[FxModelSpec]]:
             7,
             10,
             "Galaxy Delay",
-            "Auto-swell modulated ambient delay",
+            "Delay with slow attack effect",
             (
                 ParamSpec("Level"),
                 ParamSpec("Feedback"),
@@ -410,7 +450,7 @@ def _build_catalog() -> dict[int, list[FxModelSpec]]:
             7,
             11,
             "Sweep",
-            "Filter-swept modulated delay",
+            "Delay with a built-in filter",
             (
                 ParamSpec("Level"),
                 ParamSpec("Feedback"),
@@ -423,17 +463,17 @@ def _build_catalog() -> dict[int, list[FxModelSpec]]:
 
     # 8. REVERB (9 models, 0-based wire modes 0..8)
     reverb_models = [
-        FxModelSpec(8, 0, "Room", "Small room reverb", _P_REVERB_STD),
-        FxModelSpec(8, 1, "Hall", "Concert hall reverb", _P_REVERB_STD),
-        FxModelSpec(8, 2, "Plate", "Studio plate reverb", _P_REVERB_STD),
-        FxModelSpec(8, 3, "Spring", "Classic spring reverb tank", _P_REVERB_STD),
-        FxModelSpec(8, 4, "Mod", "Reverb with chorus modulation", _P_REVERB_STD),
-        FxModelSpec(8, 5, "Shimmer", "Sparkling high-octave shimmer reverb", _P_REVERB_STD, dsp_weight=2),
+        FxModelSpec(8, 0, "Room", "Smaller space reverb", _P_REVERB_STD),
+        FxModelSpec(8, 1, "Hall", "Larger space reverb with rich diffusion and longer decay", _P_REVERB_STD),
+        FxModelSpec(8, 2, "Plate", "Bright metallic plate reverb", _P_REVERB_STD),
+        FxModelSpec(8, 3, "Spring", "Retro spring reverb", _P_REVERB_STD),
+        FxModelSpec(8, 4, "Mod", "Reverb with added chorus", _P_REVERB_STD),
+        FxModelSpec(8, 5, "Shimmer", "Reverb with Shimmer effect", _P_REVERB_STD, dsp_weight=2),
         FxModelSpec(
             8,
             6,
             "Fl-Reverb",
-            "Reverb with flanger modulation",
+            "Reverb with flanging effect",
             (
                 ParamSpec("Pre Delay", 0, 200, "ms"),
                 ParamSpec("Level"),
@@ -445,12 +485,12 @@ def _build_catalog() -> dict[int, list[FxModelSpec]]:
                 ParamSpec("Mod Level"),
             ),
         ),
-        FxModelSpec(8, 7, "Reverse Reverb", "Reverse gated reverb", _P_REVERB_STD),
+        FxModelSpec(8, 7, "Reverse Reverb", "Reverse reverb effect", _P_REVERB_STD),
         FxModelSpec(
             8,
             8,
             "Dist Reverb",
-            "Reverb with overdrive saturation",
+            "Reverb with added distortion",
             (
                 ParamSpec("Pre Delay", 0, 200, "ms"),
                 ParamSpec("Level"),
@@ -464,8 +504,14 @@ def _build_catalog() -> dict[int, list[FxModelSpec]]:
 
     # 9. EQ (2 models, 0-based wire modes 0..1)
     eq_models = [
-        FxModelSpec(9, 0, "5 Bands EQ", "Simple amp-style 5-band graphic EQ", _P_EQ_5BAND),
-        FxModelSpec(9, 1, "Custom EQ", "4-band parametric EQ with Low/High Cut", _P_EQ_CUSTOM),
+        FxModelSpec(9, 0, "5 Bands EQ", "5-band equalizer effect for guitar", _P_EQ_5BAND),
+        FxModelSpec(
+            9,
+            1,
+            "Custom EQ",
+            "4-band equalizer effect with customizable frequency points",
+            _P_EQ_CUSTOM,
+        ),
     ]
 
     return {
